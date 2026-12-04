@@ -7,12 +7,15 @@
     "dev": "next dev -H 0.0.0.0",
     "build": "next build",
     "start": "next start -H 0.0.0.0",
+    "typecheck": "tsc --noEmit",
     "lint": "next lint",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev --name init",
     "prisma:push": "prisma db push",
     "prisma:seed": "node scripts/seed.js",
     "db:reset": "node scripts/reset-db.js",
+    "db:backup": "node scripts/backup-db.js",
+    "tunnel": "npx cloudflared tunnel --protocol http2 --url http://localhost:3000",
     "prisma:studio": "prisma studio"
   },
   "dependencies": {
@@ -34,6 +37,7 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "autoprefixer": "^10.4.20",
+    "localtunnel": "^2.0.2",
     "postcss": "^8.4.47",
     "prisma": "^5.21.1",
     "tailwindcss": "^3.4.14",

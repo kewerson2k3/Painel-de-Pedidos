@@ -1,7 +1,15 @@
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
+const path = require('path');
 
-const prisma = new PrismaClient();
+const dbPath = path.resolve(__dirname, '../prisma/dev.db').replace(/\\/g, '/');
+const prisma = new PrismaClient({
+  datasources: {
+    db: {
+      url: `file:${dbPath}`,
+    },
+  },
+});
 
 async function resetDatabase() {
   console.log('==================================================');

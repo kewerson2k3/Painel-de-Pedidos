@@ -111,6 +111,11 @@ model Order {
   returnDate             DateTime?
   returnResolutionNotes  String?   // Justificativa / ajuste do solicitante ao reencaminhar
 
+  // Exclusão lógica (preserva trilha de auditoria)
+  deletedAt             DateTime?
+  deletedById           String?
+  deletedByName         String?
+
   // Auditoria e Histórico
   history            OrderHistory[]
   createdAt          DateTime @default(now())
@@ -122,6 +127,14 @@ model Order {
   @@index([isUrgent])
   @@index([createdAt])
   @@index([status, createdAt])
+  @@index([deletedAt])
+  @@index([status, deletedAt, isUrgent, createdAt])
+  @@index([embarqueUserId])
+  @@index([separationUserId])
+  @@index([invoiceUserId])
+  @@index([customerName])
+  @@index([romaneio])
+  @@index([invoiceNumber])
   @@map("orders")
 }
 

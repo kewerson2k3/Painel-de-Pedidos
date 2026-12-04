@@ -86,6 +86,7 @@ export const WORKFLOW_ACTIONS = {
   REENCAMINHAMENTO: 'Pedido Ajustado & Reencaminhado',
   EDICAO: 'Alteração de Dados',
   CANCELAMENTO: 'Cancelamento de Pedido',
+  EXCLUSAO: 'Exclusão de Pedido',
 };
 
 export const ORDER_TYPES = [

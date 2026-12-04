@@ -4,7 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Send, X, AlertTriangle, AlertCircle, Trash2, Ban } from 'lucide-react';
 import { OrderItem } from '@/types';
-import { STATUS_CONFIG, ORDER_STATUS } from '@/lib/constants';
+import { STATUS_CONFIG } from '@/lib/constants';
+import { isServiceOrderType } from '@/lib/permissions';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
@@ -27,6 +28,11 @@ export default function ResubmitOrderModal({
 }: ResubmitOrderModalProps) {
   const [customerName, setCustomerName] = useState('');
   const [customerCode, setCustomerCode] = useState('');
+  const [orderValue, setOrderValue] = useState('');
+  const [isUrgent, setIsUrgent] = useState(false);
+  const [separationNotes, setSeparationNotes] = useState('');
+  const [fiscalNotes, setFiscalNotes] = useState('');
+  const [deliveryNotes, setDeliveryNotes] = useState('');
   const [generalNotes, setGeneralNotes] = useState('');
   const [resolutionNotes, setResolutionNotes] = useState('');
   const [loading, setLoading] = useState(false);
@@ -41,6 +47,15 @@ export default function ResubmitOrderModal({
     if (order && isOpen) {
       setCustomerName(order.customerName || '');
       setCustomerCode(order.customerCode || '');
+      setOrderValue(
+        order.orderValue !== null && order.orderValue !== undefined
+          ? String(order.orderValue).replace('.', ',')
+          : ''
+      );
+      setIsUrgent(Boolean(order.isUrgent));
+      setSeparationNotes(order.separationNotes || '');
+      setFiscalNotes(order.fiscalNotes || '');
+      setDeliveryNotes(order.deliveryNotes || '');
       setGeneralNotes(order.generalNotes || '');
       setResolutionNotes('');
       setError('');
@@ -58,6 +73,8 @@ export default function ResubmitOrderModal({
   }, [isOpen, loading, onClose]);
 
   if (!mounted || !isOpen || !order) return null;
+
+  const isService = isServiceOrderType(order.orderType);
 
   const returnStageCfg = order.returnOriginStage
     ? STATUS_CONFIG[order.returnOriginStage] || STATUS_CONFIG.AGUARDANDO_EMBARQUE
@@ -91,6 +108,11 @@ export default function ResubmitOrderModal({
           payload: {
             customerName: customerName.trim(),
             customerCode: customerCode.trim() || null,
+            orderValue: orderValue.trim() || null,
+            isUrgent,
+            separationNotes: isService ? null : separationNotes.trim() || null,
+            fiscalNotes: fiscalNotes.trim() || null,
+            deliveryNotes: isService ? null : deliveryNotes.trim() || null,
             generalNotes: generalNotes.trim() || null,
             resolutionNotes: resolutionNotes.trim() || null,
           },
@@ -120,8 +142,7 @@ export default function ResubmitOrderModal({
       className="fixed inset-0 z-[9999] w-screen h-screen bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
     >
       <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Header */}
-        <div className="px-6 py-5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
+        <div className="px-6 py-5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between border-b border-slate-100 dark:border-slate-800 shrink-0">
           <div className="flex items-center space-x-3">
             <div className="h-10 w-10 rounded-2xl bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center border border-rose-200 dark:border-rose-900/60">
               <AlertTriangle className="h-5 w-5" />
@@ -141,6 +162,7 @@ export default function ResubmitOrderModal({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             disabled={loading}
             className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
@@ -149,12 +171,14 @@ export default function ResubmitOrderModal({
           </button>
         </div>
 
-        {/* Motivo da Divergência Apontado pelo Operador */}
-        <div className="p-4 bg-rose-50/70 dark:bg-rose-950/30 border-b border-rose-200/60 dark:border-rose-900/40 space-y-1.5">
+        <div className="p-4 bg-rose-50/70 dark:bg-rose-950/30 border-b border-rose-200/60 dark:border-rose-900/40 space-y-1.5 shrink-0">
           <div className="flex items-center justify-between text-xs">
             <span className="font-bold text-rose-900 dark:text-rose-300 flex items-center space-x-1.5">
               <AlertCircle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
-              <span>Divergência apontada por {order.returnUserName || 'Operador'} ({order.returnUserDept || 'Setor'}):</span>
+              <span>
+                Divergência apontada por {order.returnUserName || 'Operador'} (
+                {order.returnUserDept || 'Setor'}):
+              </span>
             </span>
             <span className="text-[11px] text-rose-700/80 dark:text-rose-400">
               {formatDate(order.returnDate)}
@@ -164,11 +188,13 @@ export default function ResubmitOrderModal({
             &ldquo;{order.returnReason}&rdquo;
           </div>
           <div className="text-[11px] text-rose-800 dark:text-rose-300 font-medium">
-            &rarr; Destino ao reencaminhar: <strong>{returnStageCfg.label} ({returnStageCfg.departmentResponsible})</strong>
+            &rarr; Destino ao reencaminhar:{' '}
+            <strong>
+              {returnStageCfg.label} ({returnStageCfg.departmentResponsible})
+            </strong>
           </div>
         </div>
 
-        {/* Form Body */}
         <form onSubmit={handleResubmit} className="p-6 space-y-4 overflow-y-auto">
           {error && (
             <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-400 text-xs rounded-xl flex items-center space-x-2">
@@ -177,8 +203,8 @@ export default function ResubmitOrderModal({
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                 Nome / Razão Social do Cliente <span className="text-red-500">*</span>
               </label>
@@ -187,7 +213,7 @@ export default function ResubmitOrderModal({
                 required
                 value={customerName}
                 onChange={(e) => setCustomerName(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] focus:bg-white dark:focus:bg-slate-800 transition"
+                className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] focus:bg-white dark:focus:bg-slate-800 transition"
               />
             </div>
 
@@ -199,10 +225,78 @@ export default function ResubmitOrderModal({
                 type="text"
                 value={customerCode}
                 onChange={(e) => setCustomerCode(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] focus:bg-white dark:focus:bg-slate-800 transition"
+                className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] focus:bg-white dark:focus:bg-slate-800 transition"
               />
             </div>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Valor Aproximado (R$)
+              </label>
+              <input
+                type="text"
+                inputMode="decimal"
+                placeholder="Ex: 1500,00"
+                value={orderValue}
+                onChange={(e) => setOrderValue(e.target.value)}
+                className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] transition"
+              />
+            </div>
+
+            <label className="flex items-center space-x-2.5 p-2.5 mt-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isUrgent}
+                onChange={(e) => setIsUrgent(e.target.checked)}
+                className="h-4 w-4 rounded text-rose-600 focus:ring-rose-500"
+              />
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Pedido Urgente
+              </span>
+            </label>
+          </div>
+
+          {!isService && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Observação de Separação (Logística & Almoxarifado)
+              </label>
+              <textarea
+                rows={2}
+                value={separationNotes}
+                onChange={(e) => setSeparationNotes(e.target.value)}
+                className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] transition"
+              />
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Observação Fiscal (Faturamento)
+            </label>
+            <textarea
+              rows={2}
+              value={fiscalNotes}
+              onChange={(e) => setFiscalNotes(e.target.value)}
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] transition"
+            />
+          </div>
+
+          {!isService && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                Observação de Entrega (Transporte)
+              </label>
+              <textarea
+                rows={2}
+                value={deliveryNotes}
+                onChange={(e) => setDeliveryNotes(e.target.value)}
+                className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] transition"
+              />
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -212,7 +306,7 @@ export default function ResubmitOrderModal({
               rows={2}
               value={generalNotes}
               onChange={(e) => setGeneralNotes(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] focus:bg-white dark:focus:bg-slate-800 transition"
+              className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#00a8cc] transition"
             />
           </div>
 
@@ -223,7 +317,7 @@ export default function ResubmitOrderModal({
             <textarea
               required
               rows={3}
-              placeholder={`Ex: Natureza de operação / dados fiscais corrigidos no TOTVS conforme solicitado. Pedido liberado para ${returnStageCfg.departmentResponsible}.`}
+              placeholder={`Ex: Natureza de operação / dados corrigidos no TOTVS conforme solicitado. Pedido liberado para ${returnStageCfg.departmentResponsible}.`}
               value={resolutionNotes}
               onChange={(e) => setResolutionNotes(e.target.value)}
               className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white dark:focus:bg-slate-800 transition"
@@ -231,7 +325,6 @@ export default function ResubmitOrderModal({
           </div>
 
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
-            {/* Opções alternativas para o Criador: Cancelar ou Excluir */}
             <div className="flex items-center space-x-2 w-full sm:w-auto">
               {onRequestCancel && (
                 <button
@@ -262,7 +355,6 @@ export default function ResubmitOrderModal({
               )}
             </div>
 
-            {/* Ação principal: Reencaminhar */}
             <div className="flex items-center space-x-2 w-full sm:w-auto justify-end">
               <button
                 type="button"
@@ -282,7 +374,9 @@ export default function ResubmitOrderModal({
                 ) : (
                   <>
                     <Send className="h-4 w-4" />
-                    <span>Reencaminhar para {returnStageCfg.departmentResponsible || 'Origem'}</span>
+                    <span>
+                      Reencaminhar para {returnStageCfg.departmentResponsible || 'Origem'}
+                    </span>
                   </>
                 )}
               </button>

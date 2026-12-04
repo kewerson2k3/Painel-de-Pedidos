@@ -5,29 +5,38 @@ import { createPortal } from 'react-dom';
 import {
   X,
   Clock,
-  User,
   Truck,
   CheckCircle2,
   FileText,
   AlertCircle,
-  Calendar,
   Building,
-  DollarSign,
   Ban,
-  ArrowRight,
-  ShieldAlert,
   RotateCcw,
   Send,
   AlertTriangle,
   Paperclip,
   ExternalLink,
   Download,
+  Eye,
+  Edit2,
 } from 'lucide-react';
 import { OrderItem, UserSession } from '@/types';
 import { STATUS_CONFIG, ORDER_STATUS } from '@/lib/constants';
+import {
+  canUserCancelOrder,
+  canUserEditOrder,
+  canUserEmbarcar,
+  canUserFaturar,
+  canUserResubmitOrder,
+  canUserReturnOrder,
+  canUserSeparar,
+  isServiceOrderType,
+} from '@/lib/permissions';
 import ActionWorkflowModal from './ActionWorkflowModal';
 import ReturnOrderModal from './ReturnOrderModal';
 import ResubmitOrderModal from './ResubmitOrderModal';
+import EditOrderModal from './EditOrderModal';
+import PdfViewerModal from './PdfViewerModal';
 import { format } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
@@ -36,6 +45,10 @@ interface OrderDetailModalProps {
   currentUser: UserSession | null;
   onClose: () => void;
   onOrderUpdated: () => void;
+}
+
+function appendDownloadParam(url: string): string {
+  return url.includes('?') ? `${url}&download=1` : `${url}?download=1`;
 }
 
 export default function OrderDetailModal({
@@ -50,18 +63,26 @@ export default function OrderDetailModal({
   const [error, setError] = useState('');
   const [isReturnModalOpen, setIsReturnModalOpen] = useState(false);
   const [isResubmitModalOpen, setIsResubmitModalOpen] = useState(false);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [activeWorkflowModal, setActiveWorkflowModal] = useState<
     'EMBARQUE' | 'AUTORIZAR_FATURAMENTO' | 'EMITIR_NF' | 'CANCELAR' | null
   >(null);
+  const [previewFile, setPreviewFile] = useState<{ url: string; name: string } | null>(null);
 
   useEffect(() => {
     setMounted(true);
   }, []);
 
-  // Fechar com ESC e travar scroll do body
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !activeWorkflowModal) {
+      if (
+        e.key === 'Escape' &&
+        !activeWorkflowModal &&
+        !isReturnModalOpen &&
+        !isResubmitModalOpen &&
+        !isEditModalOpen &&
+        !previewFile
+      ) {
         onClose();
       }
     };
@@ -75,31 +96,39 @@ export default function OrderDetailModal({
       window.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = 'unset';
     };
-  }, [orderId, activeWorkflowModal, onClose]);
+  }, [
+    orderId,
+    activeWorkflowModal,
+    isReturnModalOpen,
+    isResubmitModalOpen,
+    isEditModalOpen,
+    previewFile,
+    onClose,
+  ]);
 
-  React.useEffect(() => {
+  const reloadOrder = React.useCallback(async (id: string) => {
+    const res = await fetch(`/api/orders/${id}`, { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Erro ao carregar pedido.');
+    setOrder(data.order);
+  }, []);
+
+  useEffect(() => {
     if (!orderId) {
       setOrder(null);
       return;
     }
 
-    const fetchOrderDetail = async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const res = await fetch(`/api/orders/${orderId}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Erro ao carregar pedido.');
-        setOrder(data.order);
-      } catch (err: any) {
+    setLoading(true);
+    setError('');
+    reloadOrder(orderId)
+      .catch((err: any) => {
         setError(err.message || 'Erro ao obter dados do pedido.');
-      } finally {
+      })
+      .finally(() => {
         setLoading(false);
-      }
-    };
-
-    fetchOrderDetail();
-  }, [orderId]);
+      });
+  }, [orderId, reloadOrder]);
 
   const parsedInvoiceFiles: { url: string; name: string; size?: number }[] = React.useMemo(() => {
     if (!order?.invoiceFiles) return [];
@@ -136,52 +165,14 @@ export default function OrderDetailModal({
     }
   };
 
-  const isGerencia = currentUser?.departmentCode === 'GERENCIA_SUPERVISAO';
-  const isSolicitanteDept =
-    currentUser?.departmentCode === 'COMERCIAL' ||
-    currentUser?.departmentCode === 'ASSISTENCIA_TECNICA' ||
-    currentUser?.departmentCode === 'LICITACAO';
-
-  const isLogisticaOrAlmox =
-    currentUser?.departmentCode === 'LOGISTICA' ||
-    currentUser?.departmentCode === 'ALMOXARIFADO' ||
-    currentUser?.departmentCode === 'TRANSPORTE';
-
-  const canEmbarcar =
-    !isGerencia &&
-    !isSolicitanteDept &&
-    (currentUser?.permissions.canEmbarcar || isLogisticaOrAlmox || currentUser?.role === 'ADMIN') &&
-    order?.status === ORDER_STATUS.AGUARDANDO_EMBARQUE;
-
-  const canSeparar =
-    !isGerencia &&
-    !isSolicitanteDept &&
-    (currentUser?.permissions.canSeparar || isLogisticaOrAlmox || currentUser?.role === 'ADMIN') &&
-    order?.status === ORDER_STATUS.AGUARDANDO_SEPARACAO;
-
-  const canFaturar =
-    !isGerencia &&
-    !isSolicitanteDept &&
-    (currentUser?.departmentCode === 'FATURAMENTO' || currentUser?.permissions.canFaturar || currentUser?.role === 'ADMIN') &&
-    order?.status === ORDER_STATUS.AGUARDANDO_NOTA_FISCAL;
-
-  const isCreator = currentUser?.id === order?.createdById;
-
-  const canCancel =
-    !isGerencia &&
-    isCreator &&
-    order?.status !== ORDER_STATUS.FATURADO &&
-    order?.status !== ORDER_STATUS.CANCELADO;
-
-  const canDevolver =
-    !isGerencia &&
-    !isSolicitanteDept &&
-    (canEmbarcar || canSeparar || canFaturar);
-
-  const canResubmit =
-    !isGerencia &&
-    (isCreator || currentUser?.departmentId === order?.createdBy?.department?.id || currentUser?.role === 'ADMIN') &&
-    order?.status === ORDER_STATUS.PENDENTE_AJUSTE;
+  const canEmbarcar = canUserEmbarcar(currentUser, order);
+  const canSeparar = canUserSeparar(currentUser, order);
+  const canFaturar = canUserFaturar(currentUser, order);
+  const canDevolver = canUserReturnOrder(currentUser, order);
+  const canResubmit = canUserResubmitOrder(currentUser, order);
+  const canEdit = canUserEditOrder(currentUser, order);
+  const canCancel = canUserCancelOrder(currentUser, order);
+  const isServiceOrder = isServiceOrderType(order?.orderType);
 
   const stages = [
     { key: 'AGUARDANDO_EMBARQUE', label: '1. Inclusão & Embarque', step: 1 },
@@ -193,9 +184,17 @@ export default function OrderDetailModal({
   const getStepState = (stepNumber: number) => {
     const currentStep = currentStatusConfig.step;
     if (order?.status === ORDER_STATUS.CANCELADO) return 'canceled';
+    if (isServiceOrder && (stepNumber === 1 || stepNumber === 2)) return 'skipped';
     if (currentStep > stepNumber) return 'completed';
     if (currentStep === stepNumber) return 'current';
     return 'upcoming';
+  };
+
+  const handleSuccessRefresh = () => {
+    onOrderUpdated();
+    if (orderId) {
+      reloadOrder(orderId).catch(() => {});
+    }
   };
 
   const modalContent = (
@@ -207,28 +206,38 @@ export default function OrderDetailModal({
         className="fixed inset-0 z-[9999] w-screen h-screen bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
       >
         <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
-          {/* Header */}
           <div className="px-6 py-5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
-            <div className="flex items-center space-x-3">
-              <span className="font-mono text-base font-bold text-[#163765] dark:text-cyan-400 bg-blue-50/70 dark:bg-cyan-950/40 border border-blue-200/60 dark:border-cyan-800/60 px-3 py-1 rounded-xl">
+            <div className="flex items-center space-x-3 min-w-0">
+              <span className="font-mono text-base font-bold text-[#163765] dark:text-cyan-400 bg-blue-50/70 dark:bg-cyan-950/40 border border-blue-200/60 dark:border-cyan-800/60 px-3 py-1 rounded-xl shrink-0">
                 #{order?.orderNumber || '...'}
               </span>
-              <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+              <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
                 {order?.customerName || 'Detalhes do Pedido'}
               </span>
               {order && (
                 <span
-                  className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${currentStatusConfig.bgColor} ${currentStatusConfig.textColor} ${currentStatusConfig.borderColor}`}
+                  className={`text-xs font-semibold px-2.5 py-1 rounded-full border shrink-0 ${currentStatusConfig.bgColor} ${currentStatusConfig.textColor} ${currentStatusConfig.borderColor}`}
                 >
                   {currentStatusConfig.label}
                 </span>
               )}
             </div>
-            <div className="flex items-center space-x-2">
-              {/* Botão Rápido Baixar Embarque */}
+            <div className="flex items-center space-x-2 shrink-0">
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold flex items-center space-x-1 transition"
+                  title="Editar informações gerais do pedido"
+                >
+                  <Edit2 className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Editar</span>
+                </button>
+              )}
+
               {order?.embarqueAttachment && (
                 <a
-                  href={order.embarqueAttachment}
+                  href={appendDownloadParam(order.embarqueAttachment)}
                   target="_blank"
                   rel="noopener noreferrer"
                   download={order.embarqueAttachmentName || 'anexo_embarque'}
@@ -240,10 +249,9 @@ export default function OrderDetailModal({
                 </a>
               )}
 
-              {/* Botão Rápido Baixar NF */}
               {parsedInvoiceFiles.length > 0 && (
                 <a
-                  href={parsedInvoiceFiles[0].url}
+                  href={appendDownloadParam(parsedInvoiceFiles[0].url)}
                   target="_blank"
                   rel="noopener noreferrer"
                   download={parsedInvoiceFiles[0].name}
@@ -255,10 +263,9 @@ export default function OrderDetailModal({
                 </a>
               )}
 
-              {/* Botão Rápido Baixar Boleto */}
               {parsedBoletoFiles.length > 0 && (
                 <a
-                  href={parsedBoletoFiles[0].url}
+                  href={appendDownloadParam(parsedBoletoFiles[0].url)}
                   target="_blank"
                   rel="noopener noreferrer"
                   download={parsedBoletoFiles[0].name}
@@ -271,6 +278,7 @@ export default function OrderDetailModal({
               )}
 
               <button
+                type="button"
                 onClick={onClose}
                 className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
               >
@@ -291,12 +299,11 @@ export default function OrderDetailModal({
             </div>
           ) : order ? (
             <div className="p-6 overflow-y-auto space-y-6">
-              {/* Stepper Visual de Etapas */}
               <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
                 <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3">
                   Progresso na Esteira Operacional:
                 </div>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {stages.map((st) => {
                     const state = getStepState(st.step);
                     return (
@@ -306,10 +313,12 @@ export default function OrderDetailModal({
                           state === 'completed'
                             ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300'
                             : state === 'current'
-                            ? 'bg-blue-600 border-blue-600 text-white shadow-md'
-                            : state === 'canceled'
-                            ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-300'
-                            : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
+                              ? 'bg-blue-600 border-blue-600 text-white shadow-md'
+                              : state === 'canceled'
+                                ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-300'
+                                : state === 'skipped'
+                                  ? 'bg-slate-100 dark:bg-slate-800/50 border-dashed border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
+                                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-400 dark:text-slate-500'
                         }`}
                       >
                         <div className="text-[11px] font-bold mb-0.5">{st.label}</div>
@@ -318,6 +327,7 @@ export default function OrderDetailModal({
                           {state === 'current' && 'Em Andamento'}
                           {state === 'upcoming' && 'Pendente'}
                           {state === 'canceled' && 'Cancelado'}
+                          {state === 'skipped' && 'Dispensado (Serviço)'}
                         </div>
                       </div>
                     );
@@ -325,7 +335,6 @@ export default function OrderDetailModal({
                 </div>
               </div>
 
-              {/* Central de Documentos & Downloads (Embarque, NF e Boleto) */}
               <div className="p-4 bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-800 rounded-2xl space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-2 text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">
@@ -333,12 +342,11 @@ export default function OrderDetailModal({
                     <span>Documentos & Downloads do Pedido</span>
                   </div>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Acesso direto aos anexos operacionais
+                    Acesso protegido aos anexos operacionais
                   </span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  {/* Download Embarque */}
                   <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center space-x-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -351,25 +359,43 @@ export default function OrderDetailModal({
                     </div>
                     <div className="pt-2.5">
                       {order.embarqueAttachment ? (
-                        <a
-                          href={order.embarqueAttachment}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          download={order.embarqueAttachmentName || 'anexo_embarque'}
-                          className="w-full py-1.5 px-2.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-lg transition flex items-center justify-center space-x-1.5 shadow-xs"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          <span className="truncate">Baixar Embarque</span>
-                        </a>
+                        <div className="flex items-center space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewFile({
+                                url: order.embarqueAttachment!,
+                                name: order.embarqueAttachmentName || 'Anexo Embarque',
+                              })
+                            }
+                            className="flex-1 py-1.5 px-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-semibold rounded-lg transition flex items-center justify-center space-x-1 shadow-xs"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span className="truncate">Visualizar</span>
+                          </button>
+                          <a
+                            href={appendDownloadParam(order.embarqueAttachment)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download={order.embarqueAttachmentName || 'anexo_embarque'}
+                            className="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg transition"
+                            title="Baixar Arquivo"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </a>
+                        </div>
                       ) : (
                         <span className="block text-center text-[10px] text-slate-400 dark:text-slate-500 py-1 bg-slate-100 dark:bg-slate-800/50 rounded-lg">
-                          {order.embarqueDate ? 'Sem anexo inserido' : 'Pendente de Embarque'}
+                          {order.embarqueDate
+                            ? 'Sem anexo inserido'
+                            : isServiceOrder
+                              ? 'Dispensado (Serviço)'
+                              : 'Pendente de Embarque'}
                         </span>
                       )}
                     </div>
                   </div>
 
-                  {/* Download Nota Fiscal */}
                   <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center space-x-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -383,18 +409,36 @@ export default function OrderDetailModal({
                     <div className="pt-2.5 space-y-1.5">
                       {parsedInvoiceFiles.length > 0 ? (
                         parsedInvoiceFiles.map((f, i) => (
-                          <a
-                            key={i}
-                            href={f.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            download={f.name || `nota_fiscal_${order.invoiceNumber || order.orderNumber}`}
-                            className="w-full py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold rounded-lg transition flex items-center justify-center space-x-1.5 shadow-xs"
-                            title={f.name}
-                          >
-                            <Download className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate">Baixar NF {parsedInvoiceFiles.length > 1 ? `#${i + 1}` : ''}</span>
-                          </a>
+                          <div key={i} className="flex items-center space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewFile({
+                                  url: f.url,
+                                  name: f.name || `NF_${order.invoiceNumber}`,
+                                })
+                              }
+                              className="flex-1 py-1.5 px-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold rounded-lg transition flex items-center justify-center space-x-1 shadow-xs"
+                              title={f.name}
+                            >
+                              <Eye className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                Visualizar NF {parsedInvoiceFiles.length > 1 ? `#${i + 1}` : ''}
+                              </span>
+                            </button>
+                            <a
+                              href={appendDownloadParam(f.url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={
+                                f.name || `nota_fiscal_${order.invoiceNumber || order.orderNumber}`
+                              }
+                              className="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg transition shrink-0"
+                              title="Baixar NF"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          </div>
                         ))
                       ) : (
                         <span className="block text-center text-[10px] text-slate-400 dark:text-slate-500 py-1 bg-slate-100 dark:bg-slate-800/50 rounded-lg">
@@ -404,7 +448,6 @@ export default function OrderDetailModal({
                     </div>
                   </div>
 
-                  {/* Download Boletos */}
                   <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 rounded-xl flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center space-x-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -420,18 +463,34 @@ export default function OrderDetailModal({
                     <div className="pt-2.5 space-y-1.5">
                       {parsedBoletoFiles.length > 0 ? (
                         parsedBoletoFiles.map((b, i) => (
-                          <a
-                            key={i}
-                            href={b.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            download={b.name || `boleto_${order.orderNumber}`}
-                            className="w-full py-1.5 px-2.5 bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/50 dark:hover:bg-purple-900/60 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 text-xs font-semibold rounded-lg transition flex items-center justify-center space-x-1.5 shadow-xs"
-                            title={b.name}
-                          >
-                            <Download className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate">Baixar Boleto {parsedBoletoFiles.length > 1 ? `#${i + 1}` : ''}</span>
-                          </a>
+                          <div key={i} className="flex items-center space-x-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewFile({
+                                  url: b.url,
+                                  name: b.name || `Boleto_${order.orderNumber}`,
+                                })
+                              }
+                              className="flex-1 py-1.5 px-2 bg-purple-50 hover:bg-purple-100 dark:bg-purple-950/50 dark:hover:bg-purple-900/60 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 text-xs font-semibold rounded-lg transition flex items-center justify-center space-x-1 shadow-xs"
+                              title={b.name}
+                            >
+                              <Eye className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                Visualizar Boleto {parsedBoletoFiles.length > 1 ? `#${i + 1}` : ''}
+                              </span>
+                            </button>
+                            <a
+                              href={appendDownloadParam(b.url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={b.name || `boleto_${order.orderNumber}`}
+                              className="p-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg transition shrink-0"
+                              title="Baixar Boleto"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                          </div>
                         ))
                       ) : (
                         <span className="block text-center text-[10px] text-slate-400 dark:text-slate-500 py-1 bg-slate-100 dark:bg-slate-800/50 rounded-lg">
@@ -443,7 +502,6 @@ export default function OrderDetailModal({
                 </div>
               </div>
 
-              {/* Alerta de Divergência se o pedido estiver Pendente de Ajuste */}
               {order.status === ORDER_STATUS.PENDENTE_AJUSTE && (
                 <div className="p-4 bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">
@@ -452,7 +510,8 @@ export default function OrderDetailModal({
                       <span>Pedido com Divergência Apontada:</span>
                     </div>
                     <div className="text-xs text-rose-800 dark:text-rose-300">
-                      Devolvido por <strong>{order.returnUserName} ({order.returnUserDept})</strong>: &ldquo;{order.returnReason}&rdquo;
+                      Devolvido por <strong>{order.returnUserName} ({order.returnUserDept})</strong>:
+                      &ldquo;{order.returnReason}&rdquo;
                     </div>
                     <div className="text-[11px] text-rose-600 dark:text-rose-400">
                       Ao reencaminhar, retornará diretamente para:{' '}
@@ -467,6 +526,7 @@ export default function OrderDetailModal({
 
                   {canResubmit && (
                     <button
+                      type="button"
                       onClick={() => setIsResubmitModalOpen(true)}
                       className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold rounded-xl shadow-md transition flex items-center space-x-1.5 shrink-0"
                     >
@@ -477,7 +537,6 @@ export default function OrderDetailModal({
                 </div>
               )}
 
-              {/* Botão de Ação Rápida no Topo se houver ação pendente para o perfil logado */}
               {(canEmbarcar || canSeparar || canFaturar) && (
                 <div className="p-4 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/40 dark:to-indigo-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-0.5">
@@ -486,16 +545,19 @@ export default function OrderDetailModal({
                       <span>Ação Pendente pelo seu Departamento:</span>
                     </div>
                     <div className="text-xs text-blue-700 dark:text-blue-400">
-                      {canEmbarcar && 'Este pedido está aguardando você registrar o Embarque da mercadoria.'}
-                      {canSeparar && 'Este pedido está aguardando a Separação física e autorização de faturamento.'}
-                      {canFaturar && 'Este pedido está aguardando você emitir e registrar a Nota Fiscal.'}
+                      {canEmbarcar &&
+                        'Este pedido está aguardando você registrar o Embarque da mercadoria.'}
+                      {canSeparar &&
+                        'Este pedido está aguardando a Separação física e autorização de faturamento.'}
+                      {canFaturar &&
+                        'Este pedido está aguardando você emitir e registrar a Nota Fiscal.'}
                     </div>
                   </div>
 
                   <div className="flex items-center space-x-2 shrink-0">
-                    {/* Botão Devolver por Divergência */}
                     {canDevolver && (
                       <button
+                        type="button"
                         onClick={() => setIsReturnModalOpen(true)}
                         className="px-3.5 py-2 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold rounded-xl transition flex items-center space-x-1.5"
                         title="Apontar problema e devolver pedido ao criador"
@@ -507,6 +569,7 @@ export default function OrderDetailModal({
 
                     {canEmbarcar && (
                       <button
+                        type="button"
                         onClick={() => setActiveWorkflowModal('EMBARQUE')}
                         className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-md transition flex items-center space-x-1.5"
                       >
@@ -517,6 +580,7 @@ export default function OrderDetailModal({
 
                     {canSeparar && (
                       <button
+                        type="button"
                         onClick={() => setActiveWorkflowModal('AUTORIZAR_FATURAMENTO')}
                         className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-xl shadow-md transition flex items-center space-x-1.5"
                       >
@@ -527,6 +591,7 @@ export default function OrderDetailModal({
 
                     {canFaturar && (
                       <button
+                        type="button"
                         onClick={() => setActiveWorkflowModal('EMITIR_NF')}
                         className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold rounded-xl shadow-md transition flex items-center space-x-1.5"
                       >
@@ -538,9 +603,7 @@ export default function OrderDetailModal({
                 </div>
               )}
 
-              {/* Grid de Informações Gerais */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Dados do Cliente e Pedido */}
                 <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
                   <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center space-x-1.5">
                     <Building className="h-4 w-4 text-blue-600 dark:text-blue-400" />
@@ -548,14 +611,29 @@ export default function OrderDetailModal({
                   </h3>
                   <div className="text-xs space-y-1.5">
                     <div>
-                      <span className="text-slate-500 dark:text-slate-400">Cliente / Razão Social:</span>{' '}
-                      <span className="font-semibold text-slate-800 dark:text-slate-100">{order.customerName}</span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        Cliente / Razão Social:
+                      </span>{' '}
+                      <span className="font-semibold text-slate-800 dark:text-slate-100">
+                        {order.customerName}
+                      </span>
                     </div>
-                    {order.orderValue && (
+                    {order.customerCode && (
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">Código Cliente:</span>{' '}
+                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-100">
+                          {order.customerCode}
+                        </span>
+                      </div>
+                    )}
+                    {order.orderValue !== null && order.orderValue !== undefined && (
                       <div>
                         <span className="text-slate-500 dark:text-slate-400">Valor Aproximado:</span>{' '}
                         <span className="font-semibold text-slate-800 dark:text-slate-100">
-                          {order.orderValue.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}
+                          {order.orderValue.toLocaleString('pt-BR', {
+                            style: 'currency',
+                            currency: 'BRL',
+                          })}
                         </span>
                       </div>
                     )}
@@ -576,12 +654,16 @@ export default function OrderDetailModal({
                     {order.romaneio && (
                       <div>
                         <span className="text-slate-500 dark:text-slate-400">Romaneio:</span>{' '}
-                        <span className="font-mono font-bold text-blue-600 dark:text-blue-400">{order.romaneio}</span>
+                        <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                          {order.romaneio}
+                        </span>
                       </div>
                     )}
                     <div>
                       <span className="text-slate-500 dark:text-slate-400">Data de Inclusão:</span>{' '}
-                      <span className="text-slate-700 dark:text-slate-300">{formatDate(order.createdAt)}</span>
+                      <span className="text-slate-700 dark:text-slate-300">
+                        {formatDate(order.createdAt)}
+                      </span>
                     </div>
                     <div>
                       <span className="text-slate-500 dark:text-slate-400">Incluído por:</span>{' '}
@@ -591,7 +673,6 @@ export default function OrderDetailModal({
                       </span>
                     </div>
 
-                    {/* Divisão nítida entre dados do cliente e as observações departamentais */}
                     <div className="pt-2.5 mt-2.5 border-t border-slate-200 dark:border-slate-800">
                       <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-2">
                         Observações & Instruções Departamentais
@@ -602,38 +683,54 @@ export default function OrderDetailModal({
                       <div className="p-2.5 bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200/80 dark:border-blue-900/60 rounded-xl space-y-1">
                         <div className="flex items-center justify-between text-[11px] font-bold text-blue-900 dark:text-blue-300">
                           <span>Instruções de Separação:</span>
-                          <span className="text-[10px] font-normal text-blue-600 dark:text-blue-400">Logística & Almoxarifado</span>
+                          <span className="text-[10px] font-normal text-blue-600 dark:text-blue-400">
+                            Logística & Almoxarifado
+                          </span>
                         </div>
-                        <p className="text-xs text-blue-800 dark:text-blue-200 italic">&ldquo;{order.separationNotes}&rdquo;</p>
+                        <p className="text-xs text-blue-800 dark:text-blue-200 italic">
+                          &ldquo;{order.separationNotes}&rdquo;
+                        </p>
                       </div>
                     )}
                     {order.fiscalNotes && (
                       <div className="p-2.5 bg-purple-50/70 dark:bg-purple-950/40 border border-purple-200/80 dark:border-purple-900/60 rounded-xl space-y-1">
                         <div className="flex items-center justify-between text-[11px] font-bold text-purple-900 dark:text-purple-300">
                           <span>Instruções Fiscais:</span>
-                          <span className="text-[10px] font-normal text-purple-600 dark:text-purple-400">Faturamento</span>
+                          <span className="text-[10px] font-normal text-purple-600 dark:text-purple-400">
+                            Faturamento
+                          </span>
                         </div>
-                        <p className="text-xs text-purple-800 dark:text-purple-200 italic">&ldquo;{order.fiscalNotes}&rdquo;</p>
+                        <p className="text-xs text-purple-800 dark:text-purple-200 italic">
+                          &ldquo;{order.fiscalNotes}&rdquo;
+                        </p>
                       </div>
                     )}
                     {order.deliveryNotes && (
                       <div className="p-2.5 bg-sky-50/70 dark:bg-sky-950/40 border border-sky-200/80 dark:border-sky-900/60 rounded-xl space-y-1">
                         <div className="flex items-center justify-between text-[11px] font-bold text-sky-900 dark:text-sky-300">
                           <span>Instruções de Entrega:</span>
-                          <span className="text-[10px] font-normal text-sky-600 dark:text-sky-400">Transporte</span>
+                          <span className="text-[10px] font-normal text-sky-600 dark:text-sky-400">
+                            Transporte
+                          </span>
                         </div>
-                        <p className="text-xs text-sky-800 dark:text-sky-200 italic">&ldquo;{order.deliveryNotes}&rdquo;</p>
+                        <p className="text-xs text-sky-800 dark:text-sky-200 italic">
+                          &ldquo;{order.deliveryNotes}&rdquo;
+                        </p>
                       </div>
                     )}
-                    {order.generalNotes && !order.separationNotes && (
-                      <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-slate-600 dark:text-slate-400 italic">
-                        &ldquo;{order.generalNotes}&rdquo;
+                    {order.generalNotes && order.generalNotes !== order.separationNotes && (
+                      <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl space-y-1">
+                        <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                          Observações Gerais:
+                        </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 italic">
+                          &ldquo;{order.generalNotes}&rdquo;
+                        </p>
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* Resumo Operacional por Setor */}
                 <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-3">
                   <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center space-x-1.5">
                     <Clock className="h-4 w-4 text-blue-600 dark:text-blue-400" />
@@ -641,19 +738,33 @@ export default function OrderDetailModal({
                   </h3>
 
                   <div className="text-xs space-y-2.5">
-                    {/* Embarque */}
                     <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
                       <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                         <span>Embarque (Logística):</span>
-                        <span className={order.embarqueDate ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
-                          {order.embarqueDate ? 'Realizado ✓' : 'Pendente'}
+                        <span
+                          className={
+                            order.embarqueDate
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : isServiceOrder
+                                ? 'text-slate-400 italic'
+                                : 'text-slate-400'
+                          }
+                        >
+                          {order.embarqueDate
+                            ? 'Realizado ✓'
+                            : isServiceOrder
+                              ? 'Dispensado (Serviço)'
+                              : 'Pendente'}
                         </span>
                       </div>
                       {order.embarqueDate && (
                         <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 space-y-0.5">
                           {order.romaneio && (
                             <div>
-                              Romaneio: <strong className="text-blue-600 dark:text-blue-400">{order.romaneio}</strong>
+                              Romaneio:{' '}
+                              <strong className="text-blue-600 dark:text-blue-400">
+                                {order.romaneio}
+                              </strong>
                             </div>
                           )}
                           {order.embarqueAttachment && (
@@ -665,23 +776,55 @@ export default function OrderDetailModal({
                                 rel="noopener noreferrer"
                                 className="text-blue-600 dark:text-blue-400 hover:underline flex items-center space-x-0.5 font-medium"
                               >
-                                <span>{order.embarqueAttachmentName || 'Ver anexo do embarque'}</span>
+                                <span>
+                                  {order.embarqueAttachmentName || 'Ver anexo do embarque'}
+                                </span>
                                 <ExternalLink className="h-2.5 w-2.5" />
                               </a>
                             </div>
                           )}
-                          {order.carrier && <div>Transp: <strong>{order.carrier}</strong></div>}
-                          <div>Data: {formatDate(order.embarqueDate)} por {order.embarqueUserName}</div>
+                          {order.carrier && (
+                            <div>
+                              Transportadora: <strong>{order.carrier}</strong>
+                            </div>
+                          )}
+                          {order.vehiclePlate && (
+                            <div>
+                              Placa / Modal: <strong>{order.vehiclePlate}</strong>
+                            </div>
+                          )}
+                          {order.driverName && (
+                            <div>
+                              Motorista: <strong>{order.driverName}</strong>
+                            </div>
+                          )}
+                          {order.embarqueNotes && (
+                            <div className="italic">Obs: {order.embarqueNotes}</div>
+                          )}
+                          <div>
+                            Data: {formatDate(order.embarqueDate)} por {order.embarqueUserName}
+                          </div>
                         </div>
                       )}
                     </div>
 
-                    {/* Separação (Almoxarifado) */}
                     <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
                       <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                         <span>Separação (Almoxarifado):</span>
-                        <span className={order.separationDate ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
-                          {order.separationDate ? 'Separado & Autorizado ✓' : 'Pendente'}
+                        <span
+                          className={
+                            order.separationDate
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : isServiceOrder
+                                ? 'text-slate-400 italic'
+                                : 'text-slate-400'
+                          }
+                        >
+                          {order.separationDate
+                            ? 'Separado & Autorizado ✓'
+                            : isServiceOrder
+                              ? 'Dispensado (Serviço)'
+                              : 'Pendente'}
                         </span>
                       </div>
                       {order.separationDate && (
@@ -697,24 +840,40 @@ export default function OrderDetailModal({
                             </div>
                           )}
                           {order.inspectorName && <div>Conferente: {order.inspectorName}</div>}
-                          <div>Data: {formatDate(order.separationDate)} por {order.separationUserName}</div>
+                          <div>
+                            Data: {formatDate(order.separationDate)} por {order.separationUserName}
+                          </div>
                         </div>
                       )}
                     </div>
 
-                    {/* Faturamento */}
                     <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800">
                       <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                         <span>Nota Fiscal (Faturamento):</span>
-                        <span className={order.invoiceDate ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
+                        <span
+                          className={
+                            order.invoiceDate
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-slate-400'
+                          }
+                        >
                           {order.invoiceDate ? 'Emitida ✓' : 'Pendente'}
                         </span>
                       </div>
                       {order.invoiceDate && (
                         <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 space-y-1">
-                          <div>Nº NF: <strong>{order.invoiceNumber}</strong></div>
+                          <div>
+                            Nº NF: <strong>{order.invoiceNumber}</strong>
+                          </div>
+                          {order.invoiceAccessKey && (
+                            <div className="font-mono text-[10px] break-all text-slate-500 dark:text-slate-400">
+                              Chave: {order.invoiceAccessKey}
+                            </div>
+                          )}
+                          {order.invoiceNotes && (
+                            <div className="italic">Obs: {order.invoiceNotes}</div>
+                          )}
 
-                          {/* Lista de NFs anexadas */}
                           {parsedInvoiceFiles.length > 0 && (
                             <div className="space-y-0.5 pt-0.5">
                               <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">
@@ -737,7 +896,6 @@ export default function OrderDetailModal({
                             </div>
                           )}
 
-                          {/* Lista de Boletos anexados */}
                           {parsedBoletoFiles.length > 0 && (
                             <div className="space-y-0.5 pt-0.5">
                               <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">
@@ -760,7 +918,9 @@ export default function OrderDetailModal({
                             </div>
                           )}
 
-                          <div>Data: {formatDate(order.invoiceDate)} por {order.invoiceUserName}</div>
+                          <div>
+                            Data: {formatDate(order.invoiceDate)} por {order.invoiceUserName}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -768,7 +928,6 @@ export default function OrderDetailModal({
                 </div>
               </div>
 
-              {/* Linha do Tempo / Histórico de Auditoria Completo */}
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
                 <h3 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-3 flex items-center space-x-1.5">
                   <Clock className="h-4 w-4 text-slate-500" />
@@ -792,9 +951,7 @@ export default function OrderDetailModal({
                           </div>
                           <div className="text-slate-600 dark:text-slate-400 mt-0.5">
                             Status:{' '}
-                            <span className={`font-semibold ${toCfg.textColor}`}>
-                              {toCfg.label}
-                            </span>
+                            <span className={`font-semibold ${toCfg.textColor}`}>{toCfg.label}</span>
                           </div>
                           {hist.notes && (
                             <div className="mt-1 p-2 bg-slate-50 dark:bg-slate-800 rounded-lg border border-slate-100 dark:border-slate-700 text-slate-700 dark:text-slate-300 italic">
@@ -805,15 +962,17 @@ export default function OrderDetailModal({
                       );
                     })
                   ) : (
-                    <div className="text-xs text-slate-400 dark:text-slate-500">Nenhum histórico registrado.</div>
+                    <div className="text-xs text-slate-400 dark:text-slate-500">
+                      Nenhum histórico registrado.
+                    </div>
                   )}
                 </div>
               </div>
 
-              {/* Botão de Cancelamento para perfis com permissão */}
               {canCancel && (
                 <div className="pt-2 flex justify-end">
                   <button
+                    type="button"
                     onClick={() => setActiveWorkflowModal('CANCELAR')}
                     className="text-xs text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 font-medium flex items-center space-x-1 hover:underline"
                   >
@@ -827,7 +986,6 @@ export default function OrderDetailModal({
         </div>
       </div>
 
-      {/* Modal de Transição de Workflow */}
       {activeWorkflowModal && (
         <ActionWorkflowModal
           isOpen={true}
@@ -836,51 +994,50 @@ export default function OrderDetailModal({
           onClose={() => setActiveWorkflowModal(null)}
           onSuccess={() => {
             setActiveWorkflowModal(null);
-            onOrderUpdated();
-            // Recarregar os detalhes do pedido
-            if (orderId) {
-              fetch(`/api/orders/${orderId}`)
-                .then((r) => r.json())
-                .then((d) => d.order && setOrder(d.order));
-            }
+            handleSuccessRefresh();
           }}
         />
       )}
 
-      {/* Modal de Devolução por Divergência */}
+      <EditOrderModal
+        isOpen={isEditModalOpen}
+        order={order}
+        currentUser={currentUser}
+        onClose={() => setIsEditModalOpen(false)}
+        onSuccess={() => {
+          setIsEditModalOpen(false);
+          handleSuccessRefresh();
+        }}
+      />
+
       <ReturnOrderModal
         isOpen={isReturnModalOpen}
         order={order}
         onClose={() => setIsReturnModalOpen(false)}
         onSuccess={() => {
           setIsReturnModalOpen(false);
-          onOrderUpdated();
-          if (orderId) {
-            fetch(`/api/orders/${orderId}`)
-              .then((r) => r.json())
-              .then((d) => d.order && setOrder(d.order));
-          }
+          handleSuccessRefresh();
         }}
       />
 
-      {/* Modal de Ajuste e Reencaminhamento */}
       <ResubmitOrderModal
         isOpen={isResubmitModalOpen}
         order={order}
         onClose={() => setIsResubmitModalOpen(false)}
         onSuccess={() => {
           setIsResubmitModalOpen(false);
-          onOrderUpdated();
-          if (orderId) {
-            fetch(`/api/orders/${orderId}`)
-              .then((r) => r.json())
-              .then((d) => d.order && setOrder(d.order));
-          }
+          handleSuccessRefresh();
         }}
+      />
+
+      <PdfViewerModal
+        isOpen={!!previewFile}
+        onClose={() => setPreviewFile(null)}
+        fileUrl={previewFile?.url || null}
+        fileName={previewFile?.name || null}
       />
     </>
   );
 
   return createPortal(modalContent, document.body);
 }
-

@@ -1,7 +1,15 @@
 const { PrismaClient } = require('@prisma/client');
 const bcrypt = require('bcryptjs');
+const path = require('path');
 
-const prisma = new PrismaClient();
+const dbPath = path.resolve(__dirname, '../prisma/dev.db').replace(/\\/g, '/');
+const prisma = new PrismaClient({
+  datasources: {
+    db: {
+      url: `file:${dbPath}`,
+    },
+  },
+});
 
 async function main() {
   console.log('--- Iniciando Seed do Banco de Dados ---');
@@ -67,9 +75,8 @@ async function main() {
     console.log(`[OK] Departamento configurado: ${dept.name} (${dept.code})`);
   }
 
-  // 2. Hash de senhas
+  // 2. Hash de senha do administrador
   const adminPassword = await bcrypt.hash('admin123', 10);
-  const defaultPassword = await bcrypt.hash('123456', 10);
 
   // 3. Usuários Padrão (Apenas o Administrador Geral)
   const usersData = [

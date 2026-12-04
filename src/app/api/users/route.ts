@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { ensureSqlitePragmas, prisma } from '@/lib/prisma';
+import { isGlobalScopeViewer, isOperationalViewer } from '@/lib/permissions';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET() {
   try {
+    await ensureSqlitePragmas();
     const user = await getCurrentUser();
     if (!user) {
       return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
@@ -13,26 +15,12 @@ export async function GET() {
 
     const where: any = { active: true };
 
-    const isGlobalViewer =
-      user.role === 'ADMIN' ||
-      user.departmentCode === 'TI' ||
-      user.departmentCode === 'GERENCIA_SUPERVISAO';
-
-    if (!isGlobalViewer) {
-      const isLogisticaOrAlmox =
-        user.departmentCode === 'LOGISTICA' ||
-        user.departmentCode === 'ALMOXARIFADO' ||
-        user.departmentCode === 'TRANSPORTE' ||
-        user.permissions.canEmbarcar ||
-        user.permissions.canSeparar;
-
-      if (isLogisticaOrAlmox) {
-        // Logística e Almoxarifado visualizam usuários de ambos os setores + Transporte
+    if (!isGlobalScopeViewer(user)) {
+      if (isOperationalViewer(user)) {
         where.department = {
           code: { in: ['LOGISTICA', 'ALMOXARIFADO', 'TRANSPORTE'] },
         };
       } else {
-        // Demais departamentos (ex: Faturamento, Comercial, Assistência Técnica) só visualizam usuários do mesmo departamento
         where.departmentId = user.departmentId;
       }
     }

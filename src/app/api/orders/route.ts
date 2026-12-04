@@ -1,12 +1,34 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { prisma } from '@/lib/prisma';
+import { ensureSqlitePragmas, prisma } from '@/lib/prisma';
 import { ORDER_STATUS } from '@/lib/constants';
+import {
+  canUserCreateOrder,
+  isAdminUser,
+  isFaturamentoScopeViewer,
+  isGlobalScopeViewer,
+  isOperationalViewer,
+  isServiceOrderType,
+  sanitizeOrderForUser,
+} from '@/lib/permissions';
+import {
+  isValidOrderType,
+  normalizeNullableText,
+  normalizeOrderType,
+  parseDateEndLocal,
+  parseDateStartLocal,
+  parseOptionalOrderValue,
+} from '@/lib/validation';
 
 export const dynamic = 'force-dynamic';
 
+const MAX_PAGE_LIMIT = 100;
+const MAX_EXPORT_LIMIT = 5000;
+const MAX_KIOSK_LIMIT = 300;
+
 export async function GET(req: NextRequest) {
   try {
+    await ensureSqlitePragmas();
     const user = await getCurrentUser();
     if (!user) {
       return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
@@ -16,7 +38,10 @@ export async function GET(req: NextRequest) {
     const search = searchParams.get('search') || '';
     const statusFilter = searchParams.get('status') || '';
     const queueOnly = searchParams.get('queue') === 'true';
+    const kioskOnly = searchParams.get('kiosk') === 'true';
     const filterUserId = searchParams.get('userId') || '';
+    const orderTypeFilter = searchParams.get('orderType') || '';
+    const urgentOnly = searchParams.get('urgentOnly') === 'true';
     const startDate = searchParams.get('startDate') || '';
     const endDate = searchParams.get('endDate') || '';
     const pageParam = searchParams.get('page');
@@ -24,28 +49,31 @@ export async function GET(req: NextRequest) {
     const allParam = searchParams.get('all') === 'true';
 
     const page = Math.max(1, parseInt(pageParam || '1', 10) || 1);
-    const limit = Math.max(1, parseInt(limitParam || '10', 10) || 10);
+    const limit = Math.min(
+      MAX_PAGE_LIMIT,
+      Math.max(1, parseInt(limitParam || '10', 10) || 10)
+    );
 
-    // Construção das condições de visibilidade por departamento/permissões
-    const isGerencia = user.departmentCode === 'GERENCIA_SUPERVISAO';
-    const isTi = user.role === 'ADMIN' || user.departmentCode === 'TI';
-    const isGlobalViewer = isTi || isGerencia;
+    const isGlobal = isGlobalScopeViewer(user);
+    const isOperational = isOperationalViewer(user);
+    const isFaturamento = isFaturamentoScopeViewer(user);
+    const faturamentoRestricted = isFaturamento && !user.permissions.viewAllStages;
 
-    const isFaturamento = !isGlobalViewer && user.departmentCode === 'FATURAMENTO';
-    const isLogistica =
-      !isGlobalViewer &&
-      (user.departmentCode === 'LOGISTICA' ||
-        user.departmentCode === 'TRANSPORTE' ||
-        user.permissions?.canEmbarcar);
-    const isAlmoxarifado =
-      !isGlobalViewer &&
-      (user.departmentCode === 'ALMOXARIFADO' ||
-        user.permissions?.canSeparar);
+    const whereConditions: any = {
+      deletedAt: null,
+    };
 
-    const whereConditions: any = {};
+    const kioskStatuses = faturamentoRestricted
+      ? [ORDER_STATUS.AGUARDANDO_NOTA_FISCAL]
+      : [
+          ORDER_STATUS.AGUARDANDO_EMBARQUE,
+          ORDER_STATUS.AGUARDANDO_SEPARACAO,
+          ORDER_STATUS.AGUARDANDO_NOTA_FISCAL,
+        ];
 
-    // Se for departamento Faturamento: visualiza APENAS as etapas de Aguardando Nota Fiscal e Faturado
-    if (isFaturamento) {
+    if (kioskOnly) {
+      whereConditions.status = { in: kioskStatuses };
+    } else if (faturamentoRestricted) {
       const allowedFat = [ORDER_STATUS.AGUARDANDO_NOTA_FISCAL, ORDER_STATUS.FATURADO];
       if (statusFilter && allowedFat.includes(statusFilter as any)) {
         whereConditions.status = statusFilter;
@@ -53,35 +81,49 @@ export async function GET(req: NextRequest) {
         whereConditions.status = { in: allowedFat };
       }
     } else if (statusFilter && statusFilter !== 'ALL') {
-      // 2. Filtro específico de status se solicitado
       whereConditions.status = statusFilter;
     }
 
-    // 1. Filtro de busca textual
     if (search.trim()) {
+      const term = search.trim();
       whereConditions.OR = [
-        { orderNumber: { contains: search.trim() } },
-        { customerName: { contains: search.trim() } },
-        { customerCode: { contains: search.trim() } },
+        { orderNumber: { contains: term } },
+        { customerName: { contains: term } },
+        { customerCode: { contains: term } },
+        { romaneio: { contains: term } },
+        { carrier: { contains: term } },
+        { invoiceNumber: { contains: term } },
+        { invoiceAccessKey: { contains: term } },
       ];
     }
 
-    // Filtro por intervalo de datas de criação (De / Até)
-    if (startDate.trim() || endDate.trim()) {
-      whereConditions.createdAt = {};
-      if (startDate.trim()) {
-        const start = new Date(startDate.trim());
-        start.setHours(0, 0, 0, 0);
-        whereConditions.createdAt.gte = start;
-      }
-      if (endDate.trim()) {
-        const end = new Date(endDate.trim());
-        end.setHours(23, 59, 59, 999);
-        whereConditions.createdAt.lte = end;
-      }
+    if (orderTypeFilter && orderTypeFilter !== 'ALL') {
+      whereConditions.orderType = orderTypeFilter;
     }
 
-    // 3. Filtro por usuário específico (criador, operador de embarque, separação ou faturamento)
+    if (urgentOnly) {
+      whereConditions.isUrgent = true;
+    }
+
+    if (startDate.trim() || endDate.trim()) {
+      const createdAtFilter: any = {};
+      if (startDate.trim()) {
+        const start = parseDateStartLocal(startDate);
+        if (!start) {
+          return NextResponse.json({ error: 'Data inicial inválida.' }, { status: 400 });
+        }
+        createdAtFilter.gte = start;
+      }
+      if (endDate.trim()) {
+        const end = parseDateEndLocal(endDate);
+        if (!end) {
+          return NextResponse.json({ error: 'Data final inválida.' }, { status: 400 });
+        }
+        createdAtFilter.lte = end;
+      }
+      whereConditions.createdAt = createdAtFilter;
+    }
+
     let targetUserFilter: any = null;
     if (filterUserId.trim()) {
       const targetUser = await prisma.user.findUnique({
@@ -95,8 +137,6 @@ export async function GET(req: NextRequest) {
           targetUser.department?.code === 'TI' ||
           targetUser.department?.code === 'GERENCIA_SUPERVISAO';
 
-        // Se o usuário filtrado for T.I ou Gerência/Supervisão, ele é um supervisor/visualizador global.
-        // Não restringimos a esteira para createdById=targetUser.id, mantendo a visão global completa.
         if (!isTargetGlobal) {
           const isTargetLogistica =
             targetUser.department?.code === 'LOGISTICA' ||
@@ -139,27 +179,39 @@ export async function GET(req: NextRequest) {
           }
 
           targetUserFilter = { OR: userConditions };
-          whereConditions.AND = [
-            ...(whereConditions.AND || []),
-            targetUserFilter,
-          ];
+          whereConditions.AND = [...(whereConditions.AND || []), targetUserFilter];
         }
       }
     }
 
-    // 4. Regra de visibilidade baseada no perfil e departamento do usuário:
-    if (!isGlobalViewer) {
-      if (queueOnly) {
-        // Aba "Minha Fila" - Pedidos que aguardam ação direta do departamento
-        if (isLogistica && !isAlmoxarifado && !isFaturamento) {
-          whereConditions.status = ORDER_STATUS.AGUARDANDO_EMBARQUE;
-        } else if (isAlmoxarifado && !isLogistica && !isFaturamento) {
-          whereConditions.status = ORDER_STATUS.AGUARDANDO_SEPARACAO;
-        } else if (isFaturamento) {
-          whereConditions.status = ORDER_STATUS.AGUARDANDO_NOTA_FISCAL;
+    if (!isGlobal) {
+      if (queueOnly && !kioskOnly) {
+        // Aba "Minha Fila": respeita departamento e permissões reais
+        const queueStatuses: string[] = [];
+        if (user.departmentCode === 'LOGISTICA' && user.permissions.canEmbarcar) {
+          queueStatuses.push(ORDER_STATUS.AGUARDANDO_EMBARQUE);
+        } else if (user.departmentCode === 'ALMOXARIFADO' && user.permissions.canSeparar) {
+          queueStatuses.push(ORDER_STATUS.AGUARDANDO_SEPARACAO);
+        } else if (user.departmentCode === 'FATURAMENTO' && user.permissions.canFaturar) {
+          queueStatuses.push(ORDER_STATUS.AGUARDANDO_NOTA_FISCAL);
         } else {
-          // Para outros setores (Comercial, Assistência Técnica, Licitação), a fila são os pedidos ativos criados por eles
-          whereConditions.createdBy = { departmentId: user.departmentId };
+          if (user.permissions.canEmbarcar) queueStatuses.push(ORDER_STATUS.AGUARDANDO_EMBARQUE);
+          if (user.permissions.canSeparar) queueStatuses.push(ORDER_STATUS.AGUARDANDO_SEPARACAO);
+          if (user.permissions.canFaturar) queueStatuses.push(ORDER_STATUS.AGUARDANDO_NOTA_FISCAL);
+        }
+
+        if (queueStatuses.length > 0) {
+          whereConditions.status =
+            queueStatuses.length === 1 ? queueStatuses[0] : { in: queueStatuses };
+        } else if (user.departmentCode === 'TRANSPORTE') {
+          whereConditions.status = {
+            in: [ORDER_STATUS.AGUARDANDO_EMBARQUE, ORDER_STATUS.AGUARDANDO_SEPARACAO],
+          };
+        } else {
+          // Setores solicitantes: pedidos ativos do setor (ou próprios)
+          whereConditions.createdBy = user.permissions.viewAllStages
+            ? { departmentId: user.departmentId }
+            : { id: user.id };
           whereConditions.status = {
             in: [
               ORDER_STATUS.AGUARDANDO_EMBARQUE,
@@ -170,45 +222,67 @@ export async function GET(req: NextRequest) {
           };
         }
       } else {
-        // Visão normal de listagem
-        const visibilityOr: any[] = [];
+        const visibilityOr: any[] = [{ createdById: user.id }];
 
-        // Quem incluiu ou pertence ao departamento solicitante vê todo o processo do início ao fim
-        visibilityOr.push({ createdBy: { departmentId: user.departmentId } });
-
-        // Logística e Almoxarifado podem visualizar todas as etapas da esteira
-        if (isLogistica || isAlmoxarifado) {
-          visibilityOr.push({
-            status: {
-              in: [
-                ORDER_STATUS.AGUARDANDO_EMBARQUE,
-                ORDER_STATUS.AGUARDANDO_SEPARACAO,
-                ORDER_STATUS.AGUARDANDO_NOTA_FISCAL,
-                ORDER_STATUS.FATURADO,
-                ORDER_STATUS.PENDENTE_AJUSTE,
-              ],
-            },
-          });
+        if (isOperational) {
+          if (user.permissions.viewAllStages) {
+            visibilityOr.push({
+              status: {
+                in: [
+                  ORDER_STATUS.AGUARDANDO_EMBARQUE,
+                  ORDER_STATUS.AGUARDANDO_SEPARACAO,
+                  ORDER_STATUS.AGUARDANDO_NOTA_FISCAL,
+                  ORDER_STATUS.FATURADO,
+                  ORDER_STATUS.PENDENTE_AJUSTE,
+                ],
+              },
+            });
+          } else {
+            if (user.permissions.canEmbarcar) {
+              visibilityOr.push({ status: ORDER_STATUS.AGUARDANDO_EMBARQUE });
+            }
+            if (user.permissions.canSeparar) {
+              visibilityOr.push({ status: ORDER_STATUS.AGUARDANDO_SEPARACAO });
+            }
+          }
+        } else if (isFaturamento) {
+          if (user.permissions.viewAllStages) {
+            visibilityOr.push({
+              status: {
+                in: [
+                  ORDER_STATUS.AGUARDANDO_EMBARQUE,
+                  ORDER_STATUS.AGUARDANDO_SEPARACAO,
+                  ORDER_STATUS.AGUARDANDO_NOTA_FISCAL,
+                  ORDER_STATUS.FATURADO,
+                  ORDER_STATUS.PENDENTE_AJUSTE,
+                ],
+              },
+            });
+          } else {
+            visibilityOr.push({
+              status: { in: [ORDER_STATUS.AGUARDANDO_NOTA_FISCAL, ORDER_STATUS.FATURADO] },
+            });
+          }
+        } else if (user.permissions.viewAllStages) {
+          // Solicitantes veem todo o processo do próprio departamento
+          visibilityOr.push({ createdBy: { departmentId: user.departmentId } });
         }
 
-        // Faturamento vê apenas Aguardando Nota Fiscal e Faturado
-        if (isFaturamento) {
-          visibilityOr.push({
-            status: { in: [ORDER_STATUS.AGUARDANDO_NOTA_FISCAL, ORDER_STATUS.FATURADO] },
-          });
-        }
-
-        whereConditions.AND = [
-          ...(whereConditions.AND || []),
-          { OR: visibilityOr },
-        ];
+        whereConditions.AND = [...(whereConditions.AND || []), { OR: visibilityOr }];
       }
+    } else if (queueOnly && !kioskOnly) {
+      whereConditions.status = {
+        in: [
+          ORDER_STATUS.AGUARDANDO_EMBARQUE,
+          ORDER_STATUS.AGUARDANDO_SEPARACAO,
+          ORDER_STATUS.AGUARDANDO_NOTA_FISCAL,
+          ORDER_STATUS.PENDENTE_AJUSTE,
+        ],
+      };
     }
 
-    // 5. REGRA ESTRITA PARA PEDIDOS CANCELADOS:
-    // Pedidos cancelados NÃO devem aparecer para nenhum outro departamento ou etapa,
-    // ficando visíveis APENAS para o usuário que criou (ou Administrador geral)
-    if (user.role !== 'ADMIN') {
+    // Pedidos cancelados ficam visíveis apenas para o usuário criador ou ADMIN
+    if (!isAdminUser(user)) {
       whereConditions.NOT = [
         ...(whereConditions.NOT || []),
         {
@@ -220,13 +294,13 @@ export async function GET(req: NextRequest) {
       ];
     }
 
-    // Contagem total de pedidos que atendem aos filtros atuais (para a paginação)
-    const totalOrders = await prisma.order.count({
-      where: whereConditions,
-    });
+    const totalOrders = kioskOnly
+      ? 0
+      : await prisma.order.count({
+          where: whereConditions,
+        });
     const totalPages = Math.ceil(totalOrders / limit) || 1;
 
-    // Buscar pedidos com suporte à paginação (ou todos se allParam === true)
     const findArgs: any = {
       where: whereConditions,
       include: {
@@ -245,56 +319,53 @@ export async function GET(req: NextRequest) {
           take: 1,
         },
       },
-      orderBy: [
-        { isUrgent: 'desc' },
-        { createdAt: 'asc' },
-      ],
+      orderBy: [{ isUrgent: 'desc' }, { createdAt: 'asc' }],
     };
 
-    if (!allParam) {
+    if (kioskOnly) {
+      findArgs.take = MAX_KIOSK_LIMIT;
+    } else if (allParam) {
+      findArgs.take = MAX_EXPORT_LIMIT;
+    } else {
       findArgs.skip = (page - 1) * limit;
       findArgs.take = limit;
     }
 
     const orders = await prisma.order.findMany(findArgs);
+    const sanitizedOrders = orders.map((order) => sanitizeOrderForUser(order as any, user));
 
-    // Mascarar campos de observação para departamentos que não possuem permissão de visualização
-    const sanitizedOrders = orders.map((order) => {
-      const isCreator = order.createdById === user.id;
-      const isAdmin = user.role === 'ADMIN';
-
-      // Observação de Separação: visualizado apenas por Logística, Almoxarifado, Criador ou Admin
-      const isSeparationDept =
-        user.departmentCode === 'LOGISTICA' || user.departmentCode === 'ALMOXARIFADO';
-      const isFaturamentoDept = user.departmentCode === 'FATURAMENTO';
-      const isTransporteDept = user.departmentCode === 'TRANSPORTE';
-
-      const canViewSeparation = isAdmin || isCreator || isSeparationDept;
-      const canViewFiscal = isAdmin || isCreator || isFaturamentoDept;
-      const canViewDelivery = isAdmin || isCreator || isTransporteDept;
-
-      return {
-        ...order,
-        separationNotes: canViewSeparation ? order.separationNotes : null,
-        fiscalNotes: canViewFiscal ? order.fiscalNotes : null,
-        deliveryNotes: canViewDelivery ? order.deliveryNotes : null,
-      };
-    });
-
-    // Contadores globais para os cards de métricas (respeitando visibilidade)
-    let baseCountFilter: any = {};
-    if (isGlobalViewer || isLogistica || isAlmoxarifado) {
-      baseCountFilter = {};
-    } else if (isFaturamento) {
-      baseCountFilter = {
-        status: { in: [ORDER_STATUS.AGUARDANDO_NOTA_FISCAL, ORDER_STATUS.FATURADO] },
-      };
-    } else {
-      // Setores solicitantes (Comercial, Assistência Técnica, Licitação)
-      baseCountFilter = { createdBy: { departmentId: user.departmentId } };
+    if (kioskOnly) {
+      return NextResponse.json({
+        orders: sanitizedOrders,
+      });
     }
 
-    if (user.role !== 'ADMIN') {
+    // Contadores para os cards do pipeline respeitando escopo, período e usuário filtrado
+    let baseCountFilter: any = {
+      deletedAt: null,
+    };
+
+    if (isGlobal || (isOperational && user.permissions.viewAllStages)) {
+      // escopo global das etapas ativas
+    } else if (isOperational) {
+      const allowedOps: string[] = [];
+      if (user.permissions.canEmbarcar) allowedOps.push(ORDER_STATUS.AGUARDANDO_EMBARQUE);
+      if (user.permissions.canSeparar) allowedOps.push(ORDER_STATUS.AGUARDANDO_SEPARACAO);
+      baseCountFilter.OR = [
+        { createdById: user.id },
+        ...(allowedOps.length > 0 ? [{ status: { in: allowedOps } }] : []),
+      ];
+    } else if (faturamentoRestricted) {
+      baseCountFilter.status = {
+        in: [ORDER_STATUS.AGUARDANDO_NOTA_FISCAL, ORDER_STATUS.FATURADO],
+      };
+    } else if (!isFaturamento) {
+      baseCountFilter.createdBy = user.permissions.viewAllStages
+        ? { departmentId: user.departmentId }
+        : { id: user.id };
+    }
+
+    if (!isAdminUser(user)) {
       baseCountFilter.NOT = [
         ...(baseCountFilter.NOT || []),
         {
@@ -306,73 +377,44 @@ export async function GET(req: NextRequest) {
       ];
     }
 
-    // Se houver filtro de datas (De / Até), atualiza os contadores dos cards para o período
-    if (startDate.trim() || endDate.trim()) {
-      baseCountFilter.createdAt = {};
-      if (startDate.trim()) {
-        const start = new Date(startDate.trim());
-        start.setHours(0, 0, 0, 0);
-        baseCountFilter.createdAt.gte = start;
-      }
-      if (endDate.trim()) {
-        const end = new Date(endDate.trim());
-        end.setHours(23, 59, 59, 999);
-        baseCountFilter.createdAt.lte = end;
-      }
+    if (whereConditions.createdAt) {
+      baseCountFilter.createdAt = whereConditions.createdAt;
     }
 
-    // Se houver filtro por usuário específico (e não for supervisor global), reflete com exatidão nos contadores
     if (targetUserFilter) {
-      baseCountFilter.AND = [
-        ...(baseCountFilter.AND || []),
-        targetUserFilter,
-      ];
+      baseCountFilter.AND = [...(baseCountFilter.AND || []), targetUserFilter];
     }
 
-    const [countEmbarque, countSeparacao, countFaturamento, countFaturados, countPendentes] = await Promise.all([
-      isFaturamento
-        ? Promise.resolve(0)
-        : prisma.order.count({
-            where: {
-              ...baseCountFilter,
-              status: ORDER_STATUS.AGUARDANDO_EMBARQUE,
-            },
-          }),
-      isFaturamento
-        ? Promise.resolve(0)
-        : prisma.order.count({
-            where: {
-              ...baseCountFilter,
-              status: ORDER_STATUS.AGUARDANDO_SEPARACAO,
-            },
-          }),
-      prisma.order.count({
-        where: {
-          ...baseCountFilter,
-          status: ORDER_STATUS.AGUARDANDO_NOTA_FISCAL,
-        },
-      }),
-      prisma.order.count({
-        where: {
-          ...baseCountFilter,
-          status: ORDER_STATUS.FATURADO,
-        },
-      }),
-      isFaturamento
-        ? Promise.resolve(0)
-        : prisma.order.count({
-            where: {
-              ...baseCountFilter,
-              status: ORDER_STATUS.PENDENTE_AJUSTE,
-            },
-          }),
-    ]);
+    const [countEmbarque, countSeparacao, countFaturamento, countFaturados, countPendentes] =
+      await Promise.all([
+        faturamentoRestricted
+          ? Promise.resolve(0)
+          : prisma.order.count({
+              where: { ...baseCountFilter, status: ORDER_STATUS.AGUARDANDO_EMBARQUE },
+            }),
+        faturamentoRestricted
+          ? Promise.resolve(0)
+          : prisma.order.count({
+              where: { ...baseCountFilter, status: ORDER_STATUS.AGUARDANDO_SEPARACAO },
+            }),
+        prisma.order.count({
+          where: { ...baseCountFilter, status: ORDER_STATUS.AGUARDANDO_NOTA_FISCAL },
+        }),
+        prisma.order.count({
+          where: { ...baseCountFilter, status: ORDER_STATUS.FATURADO },
+        }),
+        faturamentoRestricted
+          ? Promise.resolve(0)
+          : prisma.order.count({
+              where: { ...baseCountFilter, status: ORDER_STATUS.PENDENTE_AJUSTE },
+            }),
+      ]);
 
     return NextResponse.json({
       orders: sanitizedOrders,
       pagination: {
         page: allParam ? 1 : page,
-        limit: allParam ? totalOrders : limit,
+        limit: allParam ? sanitizedOrders.length : limit,
         totalOrders,
         totalPages,
       },
@@ -382,7 +424,12 @@ export async function GET(req: NextRequest) {
         aguardandoNotaFiscal: countFaturamento,
         faturados: countFaturados,
         pendentesAjuste: countPendentes,
-        total: countEmbarque + countSeparacao + countFaturamento + countFaturados + countPendentes,
+        total:
+          countEmbarque +
+          countSeparacao +
+          countFaturamento +
+          countFaturados +
+          countPendentes,
       },
     });
   } catch (error) {
@@ -393,75 +440,111 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
+    await ensureSqlitePragmas();
     const user = await getCurrentUser();
     if (!user) {
       return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
     }
 
-    const canCreateDept =
-      user.departmentCode === 'COMERCIAL' ||
-      user.departmentCode === 'ASSISTENCIA_TECNICA' ||
-      user.departmentCode === 'LICITACAO' ||
-      user.role === 'ADMIN';
-
-    if (!canCreateDept || (!user.permissions?.canCreateOrder && user.role !== 'ADMIN')) {
+    if (!canUserCreateOrder(user)) {
       return NextResponse.json(
-        { error: 'Apenas os setores Comercial, Assistência Técnica e Licitação podem incluir pedidos no portal.' },
+        { error: 'Você não tem permissão para incluir novos pedidos no portal.' },
         { status: 403 }
       );
     }
 
-    const body = await req.json();
-    const {
-      orderNumber,
-      customerName,
-      customerCode,
-      orderType,
-      isUrgent,
-      separationNotes,
-      generalNotes,
-      fiscalNotes,
-      deliveryNotes,
-    } = body;
+    let body: Record<string, unknown>;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: 'Payload JSON inválido.' }, { status: 400 });
+    }
 
-    if (!orderNumber || !customerName) {
+    const cleanOrderNumber =
+      typeof body.orderNumber === 'string' ? body.orderNumber.trim() : '';
+    const cleanCustomerName =
+      typeof body.customerName === 'string' ? body.customerName.trim() : '';
+
+    if (!cleanOrderNumber || !cleanCustomerName) {
       return NextResponse.json(
         { error: 'Número do Pedido (TOTVS) e Nome do Cliente são obrigatórios' },
         { status: 400 }
       );
     }
 
-    const cleanOrderNumber = String(orderNumber).trim();
+    if (cleanOrderNumber.length > 50) {
+      return NextResponse.json(
+        { error: 'Número do Pedido deve ter no máximo 50 caracteres.' },
+        { status: 400 }
+      );
+    }
 
-    // Verificar se já existe pedido com este número
+    if (cleanCustomerName.length > 200) {
+      return NextResponse.json(
+        { error: 'Nome do Cliente deve ter no máximo 200 caracteres.' },
+        { status: 400 }
+      );
+    }
+
+    if (!isValidOrderType(body.orderType)) {
+      return NextResponse.json({ error: 'Tipo de pedido inválido.' }, { status: 400 });
+    }
+
+    const parsedValue = parseOptionalOrderValue(body.orderValue);
+    if (!parsedValue.valid) {
+      return NextResponse.json({ error: parsedValue.error }, { status: 400 });
+    }
+
     const existing = await prisma.order.findUnique({
       where: { orderNumber: cleanOrderNumber },
     });
 
-    if (existing) {
+    if (existing && !existing.deletedAt) {
       return NextResponse.json(
         { error: `O Pedido TOTVS nº ${cleanOrderNumber} já está cadastrado no sistema.` },
         { status: 409 }
       );
     }
 
-    const effectiveSeparationNotes = separationNotes?.trim() || generalNotes?.trim() || null;
-    const effectiveOrderType = orderType?.trim() || 'Venda';
-    const effectiveIsUrgent = Boolean(isUrgent);
+    const effectiveOrderType = normalizeOrderType(body.orderType);
+    const isService = isServiceOrderType(effectiveOrderType);
+    const effectiveIsUrgent = Boolean(body.isUrgent);
 
-    // Criar pedido com status inicial AGUARDANDO_EMBARQUE
+    const initialStatus = isService
+      ? ORDER_STATUS.AGUARDANDO_NOTA_FISCAL
+      : ORDER_STATUS.AGUARDANDO_EMBARQUE;
+
+    const effectiveSeparationNotes = isService
+      ? null
+      : normalizeNullableText(body.separationNotes);
+    const effectiveDeliveryNotes = isService
+      ? null
+      : normalizeNullableText(body.deliveryNotes);
+    const effectiveGeneralNotes = normalizeNullableText(body.generalNotes);
+    const effectiveFiscalNotes = normalizeNullableText(body.fiscalNotes);
+    const effectiveCustomerCode = normalizeNullableText(body.customerCode, 60);
+
+    const historyNotes = isService
+      ? effectiveIsUrgent
+        ? `Pedido TOTVS nº ${cleanOrderNumber} (URGENTE - ${effectiveOrderType}) cadastrado no portal. Direcionado diretamente para Aguardando Nota Fiscal (Etapa 3).`
+        : `Pedido TOTVS nº ${cleanOrderNumber} (${effectiveOrderType}) cadastrado no portal. Direcionado diretamente para Aguardando Nota Fiscal (Etapa 3).`
+      : effectiveIsUrgent
+        ? `Pedido TOTVS nº ${cleanOrderNumber} (URGENTE - ${effectiveOrderType}) cadastrado no portal. Aguardando Embarque.`
+        : `Pedido TOTVS nº ${cleanOrderNumber} (${effectiveOrderType}) cadastrado no portal. Aguardando Embarque.`;
+
     const newOrder = await prisma.order.create({
       data: {
         orderNumber: cleanOrderNumber,
-        customerName: customerName.trim(),
-        customerCode: customerCode ? customerCode.trim() : null,
+        customerName: cleanCustomerName,
+        customerCode: effectiveCustomerCode,
+        orderValue: parsedValue.value,
         orderType: effectiveOrderType,
         isUrgent: effectiveIsUrgent,
         separationNotes: effectiveSeparationNotes,
-        generalNotes: effectiveSeparationNotes,
-        fiscalNotes: fiscalNotes ? fiscalNotes.trim() : null,
-        deliveryNotes: deliveryNotes ? deliveryNotes.trim() : null,
-        status: ORDER_STATUS.AGUARDANDO_EMBARQUE,
+        generalNotes: effectiveGeneralNotes,
+        fiscalNotes: effectiveFiscalNotes,
+        deliveryNotes: effectiveDeliveryNotes,
+        status: initialStatus,
         createdById: user.id,
         history: {
           create: {
@@ -469,10 +552,8 @@ export async function POST(req: NextRequest) {
             userName: user.name,
             userDept: user.departmentName,
             action: 'CRIACAO',
-            toStatus: ORDER_STATUS.AGUARDANDO_EMBARQUE,
-            notes: effectiveIsUrgent
-              ? `Pedido TOTVS nº ${cleanOrderNumber} (URGENTE - ${effectiveOrderType}) cadastrado no portal. Aguardando Embarque.`
-              : `Pedido TOTVS nº ${cleanOrderNumber} (${effectiveOrderType}) cadastrado no portal. Aguardando Embarque.`,
+            toStatus: initialStatus,
+            notes: historyNotes,
           },
         },
       },
@@ -484,8 +565,17 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    return NextResponse.json({ success: true, order: newOrder }, { status: 201 });
-  } catch (error) {
+    return NextResponse.json(
+      { success: true, order: sanitizeOrderForUser(newOrder as any, user) },
+      { status: 201 }
+    );
+  } catch (error: any) {
+    if (error?.code === 'P2002') {
+      return NextResponse.json(
+        { error: 'Este número de Pedido TOTVS já foi cadastrado.' },
+        { status: 409 }
+      );
+    }
     console.error('Erro ao incluir pedido:', error);
     return NextResponse.json({ error: 'Erro interno ao cadastrar pedido' }, { status: 500 });
   }

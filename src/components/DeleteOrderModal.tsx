@@ -114,8 +114,7 @@ export default function DeleteOrderModal({
         <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 rounded-2xl text-xs text-red-800 dark:text-red-300 flex items-start space-x-2.5">
           <AlertOctagon className="h-4 w-4 shrink-0 mt-0.5" />
           <span>
-            <strong>Atenção: Ação Irreversível!</strong> O pedido e todos os registros do histórico de
-            auditoria serão <strong>excluídos permanentemente</strong> do banco de dados.
+            <strong>Atenção:</strong> O pedido será removido da esteira operacional e seu número TOTVS ficará livre para novo cadastro, mantendo o registro de auditoria no histórico do banco de dados.
           </span>
         </div>
 

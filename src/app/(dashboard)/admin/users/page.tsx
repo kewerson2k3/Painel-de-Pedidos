@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
 import {
   Users,
   UserPlus,
@@ -9,24 +10,25 @@ import {
   CheckCircle,
   XCircle,
   AlertCircle,
-  Lock,
-  Building,
-  Check,
   X,
+  ShieldAlert,
 } from 'lucide-react';
 import { UserItem, DepartmentItem } from '@/types';
+import { useAuth } from '@/components/AuthContext';
+import { useToast } from '@/components/ToastProvider';
 
 export default function AdminUsersPage() {
+  const { user: currentUser } = useAuth();
+  const toast = useToast();
+
   const [users, setUsers] = useState<UserItem[]>([]);
   const [departments, setDepartments] = useState<DepartmentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<UserItem | null>(null);
 
-  // Form State
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -34,7 +36,6 @@ export default function AdminUsersPage() {
   const [role, setRole] = useState('USER');
   const [active, setActive] = useState(true);
 
-  // Permissions State
   const [canCreateOrder, setCanCreateOrder] = useState(false);
   const [viewAllStages, setViewAllStages] = useState(false);
   const [canEmbarcar, setCanEmbarcar] = useState(false);
@@ -47,34 +48,47 @@ export default function AdminUsersPage() {
   const [formLoading, setFormLoading] = useState(false);
   const [formError, setFormError] = useState('');
 
-  const fetchData = async () => {
+  const canAccessAdmin = Boolean(
+    currentUser && (currentUser.role === 'ADMIN' || currentUser.permissions.canManageUsers)
+  );
+  const isCurrentAdmin = currentUser?.role === 'ADMIN';
+
+  const fetchData = useCallback(async () => {
+    if (!canAccessAdmin) {
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
+    setError('');
     try {
       const [usersRes, deptsRes] = await Promise.all([
-        fetch('/api/admin/users'),
-        fetch('/api/admin/departments'),
+        fetch('/api/admin/users', { cache: 'no-store' }),
+        fetch('/api/admin/departments', { cache: 'no-store' }),
       ]);
 
       const usersData = await usersRes.json();
       const deptsData = await deptsRes.json();
 
-      if (usersRes.ok) setUsers(usersData.users || []);
+      if (!usersRes.ok) {
+        throw new Error(usersData.error || 'Erro ao carregar usuários.');
+      }
+
+      setUsers(usersData.users || []);
       if (deptsRes.ok) {
         setDepartments(deptsData.departments || []);
-        if (deptsData.departments?.length > 0 && !departmentId) {
-          setDepartmentId(deptsData.departments[0].id);
-        }
+        setDepartmentId((prev) => prev || deptsData.departments?.[0]?.id || '');
       }
     } catch (err: any) {
       setError(err.message || 'Erro ao carregar dados.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [canAccessAdmin]);
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [fetchData]);
 
   const applyDepartmentPreset = (deptCode: string) => {
     if (deptCode === 'COMERCIAL' || deptCode === 'LICITACAO' || deptCode === 'ASSISTENCIA_TECNICA') {
@@ -118,7 +132,7 @@ export default function AdminUsersPage() {
       setCanCancelOrder(false);
       setCanManageUsers(false);
     } else if (deptCode === 'TI') {
-      setRole('ADMIN');
+      setRole(isCurrentAdmin ? 'ADMIN' : 'USER');
       setCanCreateOrder(true);
       setViewAllStages(true);
       setCanEmbarcar(true);
@@ -185,7 +199,6 @@ export default function AdminUsersPage() {
     setIsModalOpen(true);
   };
 
-  // Helper para preset por departamento ao selecionar no select
   const handleDepartmentChange = (newDeptId: string) => {
     setDepartmentId(newDeptId);
     const dept = departments.find((d) => d.id === newDeptId);
@@ -210,17 +223,22 @@ export default function AdminUsersPage() {
       return;
     }
 
+    if (password.trim() && password.trim().length < 6) {
+      setFormError('A senha deve ter no mínimo 6 caracteres.');
+      return;
+    }
+
     setFormLoading(true);
 
     try {
       const url = editingUser ? `/api/admin/users/${editingUser.id}` : '/api/admin/users';
       const method = editingUser ? 'PUT' : 'POST';
 
-      const payload: any = {
+      const payload: Record<string, unknown> = {
         name,
         username,
         departmentId,
-        role,
+        role: isCurrentAdmin ? role : 'USER',
         active,
         canCreateOrder,
         viewAllStages,
@@ -248,6 +266,9 @@ export default function AdminUsersPage() {
         throw new Error(data.error || 'Erro ao salvar usuário.');
       }
 
+      toast.success(
+        editingUser ? 'Usuário atualizado com sucesso!' : 'Novo usuário criado com sucesso!'
+      );
       setIsModalOpen(false);
       fetchData();
     } catch (err: any) {
@@ -262,15 +283,35 @@ export default function AdminUsersPage() {
       const res = await fetch(`/api/admin/users/${userId}`, { method: 'DELETE' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erro ao alterar status');
+      toast.success(data.message || 'Status atualizado.');
       fetchData();
     } catch (err: any) {
-      alert(err.message);
+      toast.error(err.message || 'Erro ao alterar status do usuário.');
     }
   };
 
+  if (currentUser && !canAccessAdmin) {
+    return (
+      <div className="max-w-lg mx-auto mt-16 p-8 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 text-center space-y-4 shadow-sm">
+        <div className="h-14 w-14 rounded-2xl bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900 flex items-center justify-center mx-auto">
+          <ShieldAlert className="h-7 w-7" />
+        </div>
+        <h1 className="text-lg font-bold text-slate-900 dark:text-white">Acesso Restrito</h1>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Você não possui permissão para acessar a Gestão de Usuários e Permissões.
+        </p>
+        <Link
+          href="/"
+          className="inline-flex items-center px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#163765] to-[#00a8cc] text-white text-xs font-semibold shadow-sm"
+        >
+          Voltar ao Painel de Pedidos
+        </Link>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-fadeIn">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -282,6 +323,7 @@ export default function AdminUsersPage() {
         </div>
 
         <button
+          type="button"
           onClick={openCreateModal}
           className="px-4 py-2.5 bg-gradient-to-r from-[#163765] to-[#00a8cc] hover:from-[#112c52] hover:to-[#0092b3] text-white text-xs font-semibold rounded-2xl shadow-md shadow-cyan-900/10 transition flex items-center space-x-2 active:scale-95"
         >
@@ -297,7 +339,6 @@ export default function AdminUsersPage() {
         </div>
       )}
 
-      {/* Users Table */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xs overflow-hidden transition-colors">
         {loading ? (
           <div className="p-16 flex flex-col items-center justify-center text-slate-400 space-y-3">
@@ -318,116 +359,131 @@ export default function AdminUsersPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition">
-                    <td className="py-4 px-5 font-bold text-slate-900 dark:text-white">
-                      <div className="flex items-center space-x-2">
-                        <span>{u.name}</span>
-                        {u.role === 'ADMIN' && (
-                          <span className="bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 text-[10px] font-bold px-1.5 py-0.5 rounded-md">
-                            Admin
-                          </span>
-                        )}
-                      </div>
-                    </td>
+                {users.map((u) => {
+                  const lockedAdminTarget = u.role === 'ADMIN' && !isCurrentAdmin;
+                  return (
+                    <tr key={u.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition">
+                      <td className="py-4 px-5 font-bold text-slate-900 dark:text-white">
+                        <div className="flex items-center space-x-2">
+                          <span>{u.name}</span>
+                          {u.role === 'ADMIN' && (
+                            <span className="bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 text-[10px] font-bold px-1.5 py-0.5 rounded-md">
+                              Admin
+                            </span>
+                          )}
+                        </div>
+                      </td>
 
-                    <td className="py-4 px-5 text-slate-600 dark:text-slate-400 font-mono text-[11px]">
-                      @{u.username}
-                    </td>
+                      <td className="py-4 px-5 text-slate-600 dark:text-slate-400 font-mono text-[11px]">
+                        @{u.username}
+                      </td>
 
-                    <td className="py-4 px-5">
-                      <span className="font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700 px-2.5 py-1 rounded-lg">
-                        {u.department?.name || '-'}
-                      </span>
-                    </td>
-
-                    <td className="py-4 px-5">
-                      <div className="flex flex-wrap gap-1 max-w-sm">
-                        {u.canCreateOrder && (
-                          <span className="bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900/60 text-[10px] px-1.5 py-0.5 rounded">
-                            Incluir Pedidos
-                          </span>
-                        )}
-                        {u.viewAllStages && (
-                          <span className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] px-1.5 py-0.5 rounded">
-                            Ver Todas Etapas
-                          </span>
-                        )}
-                        {u.canEmbarcar && (
-                          <span className="bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/60 text-[10px] px-1.5 py-0.5 rounded">
-                            Embarque (Logística)
-                          </span>
-                        )}
-                        {u.canSeparar && (
-                          <span className="bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-900/60 text-[10px] px-1.5 py-0.5 rounded">
-                            Separação (Almoxarifado)
-                          </span>
-                        )}
-                        {u.canFaturar && (
-                          <span className="bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900/60 text-[10px] px-1.5 py-0.5 rounded">
-                            Emitir NF
-                          </span>
-                        )}
-                        {u.canManageUsers && (
-                          <span className="bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 text-[10px] px-1.5 py-0.5 rounded">
-                            Admin Usuários
-                          </span>
-                        )}
-                      </div>
-                    </td>
-
-                    <td className="py-4 px-5 whitespace-nowrap">
-                      {u.active ? (
-                        <span className="inline-flex items-center text-emerald-700 dark:text-emerald-400 font-semibold text-[11px] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 px-2 py-0.5 rounded-full">
-                          <CheckCircle className="h-3 w-3 mr-1" /> Ativo
+                      <td className="py-4 px-5">
+                        <span className="font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700 px-2.5 py-1 rounded-lg">
+                          {u.department?.name || '-'}
                         </span>
-                      ) : (
-                        <span className="inline-flex items-center text-red-700 dark:text-red-400 font-semibold text-[11px] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 px-2 py-0.5 rounded-full">
-                          <XCircle className="h-3 w-3 mr-1" /> Inativo
-                        </span>
-                      )}
-                    </td>
+                      </td>
 
-                    <td className="py-4 px-5 text-right whitespace-nowrap">
-                      <div className="flex items-center justify-end space-x-2">
-                        <button
-                          onClick={() => openEditModal(u)}
-                          className="px-2.5 py-1 text-slate-600 dark:text-slate-300 hover:text-blue-600 border border-slate-200 dark:border-slate-700 hover:border-blue-300 rounded-xl transition flex items-center space-x-1"
-                        >
-                          <Edit2 className="h-3.5 w-3.5" />
-                          <span>Editar</span>
-                        </button>
+                      <td className="py-4 px-5">
+                        <div className="flex flex-wrap gap-1 max-w-sm">
+                          {u.canCreateOrder && (
+                            <span className="bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-900/60 text-[10px] px-1.5 py-0.5 rounded">
+                              Incluir Pedidos
+                            </span>
+                          )}
+                          {u.viewAllStages && (
+                            <span className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] px-1.5 py-0.5 rounded">
+                              Ver Todas Etapas
+                            </span>
+                          )}
+                          {u.canEmbarcar && (
+                            <span className="bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-900/60 text-[10px] px-1.5 py-0.5 rounded">
+                              Embarque (Logística)
+                            </span>
+                          )}
+                          {u.canSeparar && (
+                            <span className="bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-900/60 text-[10px] px-1.5 py-0.5 rounded">
+                              Separação (Almoxarifado)
+                            </span>
+                          )}
+                          {u.canFaturar && (
+                            <span className="bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-900/60 text-[10px] px-1.5 py-0.5 rounded">
+                              Emitir NF
+                            </span>
+                          )}
+                          {u.canEditOrder && (
+                            <span className="bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-900/60 text-[10px] px-1.5 py-0.5 rounded">
+                              Editar Pedidos
+                            </span>
+                          )}
+                          {u.canCancelOrder && (
+                            <span className="bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-400 border border-orange-200 dark:border-orange-900/60 text-[10px] px-1.5 py-0.5 rounded">
+                              Cancelar/Excluir
+                            </span>
+                          )}
+                          {u.canManageUsers && (
+                            <span className="bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 text-[10px] px-1.5 py-0.5 rounded">
+                              Admin Usuários
+                            </span>
+                          )}
+                        </div>
+                      </td>
 
-                        <button
-                          onClick={() => handleToggleActive(u.id)}
-                          className={`px-2.5 py-1 text-xs rounded-xl border transition ${
-                            u.active
-                              ? 'text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/30'
-                              : 'text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30'
-                          }`}
-                        >
-                          {u.active ? 'Desativar' : 'Ativar'}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      <td className="py-4 px-5 whitespace-nowrap">
+                        {u.active ? (
+                          <span className="inline-flex items-center text-emerald-700 dark:text-emerald-400 font-semibold text-[11px] bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900/60 px-2 py-0.5 rounded-full">
+                            <CheckCircle className="h-3 w-3 mr-1" /> Ativo
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center text-red-700 dark:text-red-400 font-semibold text-[11px] bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 px-2 py-0.5 rounded-full">
+                            <XCircle className="h-3 w-3 mr-1" /> Inativo
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-4 px-5 text-right whitespace-nowrap">
+                        <div className="flex items-center justify-end space-x-2">
+                          <button
+                            type="button"
+                            disabled={lockedAdminTarget}
+                            onClick={() => openEditModal(u)}
+                            className="px-2.5 py-1 text-slate-600 dark:text-slate-300 hover:text-blue-600 border border-slate-200 dark:border-slate-700 hover:border-blue-300 rounded-xl transition flex items-center space-x-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                          >
+                            <Edit2 className="h-3.5 w-3.5" />
+                            <span>Editar</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={lockedAdminTarget || u.id === currentUser?.id}
+                            onClick={() => handleToggleActive(u.id)}
+                            className={`px-2.5 py-1 text-xs rounded-xl border transition disabled:opacity-40 disabled:cursor-not-allowed ${
+                              u.active
+                                ? 'text-red-600 dark:text-red-400 border-red-200 dark:border-red-900/60 hover:bg-red-50 dark:hover:bg-red-950/30'
+                                : 'text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-900/60 hover:bg-emerald-50 dark:hover:bg-emerald-950/30'
+                            }`}
+                          >
+                            {u.active ? 'Desativar' : 'Ativar'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
 
-      {/* Modal de Criação / Edição de Usuário */}
       {isModalOpen && (
         <div
           onClick={(e) => {
-            if (e.target === e.currentTarget) setIsModalOpen(false);
+            if (e.target === e.currentTarget && !formLoading) setIsModalOpen(false);
           }}
           className="fixed inset-0 z-[9999] w-screen h-screen bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
         >
           <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh]">
-            {/* Header */}
             <div className="px-6 py-5 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center space-x-3">
                 <div className="h-10 w-10 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-cyan-400">
@@ -437,18 +493,21 @@ export default function AdminUsersPage() {
                   <h2 className="text-base font-bold text-slate-900 dark:text-white">
                     {editingUser ? 'Editar Usuário e Permissões' : 'Cadastrar Novo Usuário'}
                   </h2>
-                  <p className="text-xs text-slate-400">Configure os dados de acesso e departamento</p>
+                  <p className="text-xs text-slate-400">
+                    Configure os dados de acesso e departamento
+                  </p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setIsModalOpen(false)}
+                disabled={formLoading}
                 className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            {/* Form */}
             <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
               {formError && (
                 <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-300 text-xs rounded-2xl flex items-center space-x-2">
@@ -457,7 +516,7 @@ export default function AdminUsersPage() {
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Nome Completo <span className="text-red-500">*</span>
@@ -487,7 +546,7 @@ export default function AdminUsersPage() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Departamento <span className="text-red-500">*</span>
@@ -511,7 +570,7 @@ export default function AdminUsersPage() {
                   </label>
                   <input
                     type="password"
-                    placeholder={editingUser ? 'Nova senha' : 'Senha do usuário'}
+                    placeholder={editingUser ? 'Nova senha (mín. 6 caracteres)' : 'Mínimo 6 caracteres'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#00a8cc] transition"
@@ -519,7 +578,24 @@ export default function AdminUsersPage() {
                 </div>
               </div>
 
-              {/* Seção de Permissões Granulares */}
+              {isCurrentAdmin && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Nível de Acesso
+                    </label>
+                    <select
+                      value={role}
+                      onChange={(e) => setRole(e.target.value)}
+                      className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#00a8cc] transition"
+                    >
+                      <option value="USER">Operador Padrão (USER)</option>
+                      <option value="ADMIN">Administrador Global (ADMIN)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
               <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
                 <div className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider mb-2 flex items-center space-x-1.5">
                   <Shield className="h-4 w-4 text-[#00a8cc]" />
@@ -538,8 +614,12 @@ export default function AdminUsersPage() {
                       className="rounded text-cyan-600 focus:ring-cyan-500 h-4 w-4"
                     />
                     <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">Pode incluir pedidos TOTVS</span>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Comercial, Licitação, Assistência Técnica</p>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Pode incluir pedidos TOTVS
+                      </span>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Comercial, Licitação, Assistência Técnica
+                      </p>
                     </div>
                   </label>
 
@@ -551,8 +631,12 @@ export default function AdminUsersPage() {
                       className="rounded text-cyan-600 focus:ring-cyan-500 h-4 w-4"
                     />
                     <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">Visualizar todas as etapas de todos os pedidos</span>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Visão global sem restrição de esteira</p>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Visualizar todas as etapas permitidas ao perfil
+                      </span>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Acompanha toda a esteira dentro do escopo do setor
+                      </p>
                     </div>
                   </label>
 
@@ -564,8 +648,12 @@ export default function AdminUsersPage() {
                       className="rounded text-cyan-600 focus:ring-cyan-500 h-4 w-4"
                     />
                     <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">Pode realizar Embarque de pedidos</span>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Setor de Logística (Etapa 01)</p>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Pode realizar Embarque de pedidos
+                      </span>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Setor de Logística (Etapa 01)
+                      </p>
                     </div>
                   </label>
 
@@ -577,8 +665,12 @@ export default function AdminUsersPage() {
                       className="rounded text-cyan-600 focus:ring-cyan-500 h-4 w-4"
                     />
                     <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">Pode Separar e Autorizar Faturamento</span>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Setor de Almoxarifado (Etapa 02)</p>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Pode Separar e Autorizar Faturamento
+                      </span>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Setor de Almoxarifado (Etapa 02)
+                      </p>
                     </div>
                   </label>
 
@@ -590,8 +682,12 @@ export default function AdminUsersPage() {
                       className="rounded text-cyan-600 focus:ring-cyan-500 h-4 w-4"
                     />
                     <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">Pode Emitir Nota Fiscal / Faturar</span>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">Setor de Faturamento / Fiscal (Etapa 03)</p>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Pode Emitir Nota Fiscal / Faturar
+                      </span>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        Setor de Faturamento / Fiscal (Etapa 03)
+                      </p>
                     </div>
                   </label>
 
@@ -603,7 +699,9 @@ export default function AdminUsersPage() {
                       className="rounded text-cyan-600 focus:ring-cyan-500 h-4 w-4"
                     />
                     <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">Pode editar dados gerais do pedido</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Pode editar dados gerais do pedido
+                      </span>
                     </div>
                   </label>
 
@@ -615,7 +713,9 @@ export default function AdminUsersPage() {
                       className="rounded text-cyan-600 focus:ring-cyan-500 h-4 w-4"
                     />
                     <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">Pode cancelar pedidos</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Pode cancelar e excluir próprios pedidos
+                      </span>
                     </div>
                   </label>
 
@@ -627,8 +727,12 @@ export default function AdminUsersPage() {
                       className="rounded text-cyan-600 focus:ring-cyan-500 h-4 w-4"
                     />
                     <div>
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">Pode gerenciar usuários e permissões</span>
-                      <p className="text-[10px] text-slate-500 dark:text-slate-400">T.I, Gerência e Supervisão</p>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Pode gerenciar usuários e permissões
+                      </span>
+                      <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                        T.I, Gerência e Supervisão
+                      </p>
                     </div>
                   </label>
                 </div>

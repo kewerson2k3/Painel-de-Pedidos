@@ -1,39 +1,49 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { verifyJwtEdge } from '@/lib/jwt-edge';
 
 const COOKIE_NAME = 'painel_session';
 
-export function middleware(req: NextRequest) {
-  const { pathname } = req.nextUrl;
-  const token = req.cookies.get(COOKIE_NAME)?.value;
+const PUBLIC_EXACT_PATHS = new Set(['/favicon.ico', '/favicon.png', '/logo.png']);
 
-  // Arquivos estáticos e rotas públicas que não precisam de autenticação
+export async function middleware(req: NextRequest) {
+  const { pathname } = req.nextUrl;
+
   if (
     pathname.startsWith('/api/auth/login') ||
-    pathname.startsWith('/_next') ||
-    pathname.startsWith('/favicon') ||
-    pathname.startsWith('/logo') ||
-    pathname.includes('.') || // Qualquer arquivo estático com extensão (.png, .ico, .svg, etc.)
-    pathname.startsWith('/static')
+    pathname.startsWith('/api/health') ||
+    pathname.startsWith('/_next/') ||
+    PUBLIC_EXACT_PATHS.has(pathname)
   ) {
     return NextResponse.next();
   }
 
-  // Se já estiver logado e tentar acessar /login, redireciona para a home
+  const token = req.cookies.get(COOKIE_NAME)?.value;
+  const verifiedPayload = token ? await verifyJwtEdge(token) : null;
+
   if (pathname === '/login') {
-    if (token) {
+    if (verifiedPayload) {
       return NextResponse.redirect(new URL('/', req.url));
     }
-    return NextResponse.next();
+
+    const res = NextResponse.next();
+    if (token && !verifiedPayload) {
+      res.cookies.delete(COOKIE_NAME);
+    }
+    return res;
   }
 
-  // Se não estiver logado e tentar acessar qualquer outra página protegida
-  if (!token) {
+  if (!verifiedPayload) {
     if (pathname.startsWith('/api/')) {
-      return NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+      const res = NextResponse.json({ error: 'Não autorizado' }, { status: 401 });
+      if (token) res.cookies.delete(COOKIE_NAME);
+      return res;
     }
+
     const loginUrl = new URL('/login', req.url);
     loginUrl.searchParams.set('redirect', pathname);
-    return NextResponse.redirect(loginUrl);
+    const res = NextResponse.redirect(loginUrl);
+    if (token) res.cookies.delete(COOKIE_NAME);
+    return res;
   }
 
   return NextResponse.next();

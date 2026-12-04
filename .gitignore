@@ -11,9 +11,19 @@ out/
 build/
 dist/
 
-# SQLite databases
+# SQLite databases & WAL files
 prisma/*.db
 prisma/*.db-journal
+prisma/*.db-wal
+prisma/*.db-shm
+
+# Local uploads, storage & backups
+public/uploads/
+storage/
+backups/
+
+# Duplicate legacy folder (if present locally)
+Painel de Pedidos/
 
 # Environment variables
 .env

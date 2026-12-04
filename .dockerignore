@@ -1,0 +1,15 @@
+node_modules/
+.next/
+.git/
+backups/
+scratch/
+storage/
+public/uploads/
+Painel de Pedidos/
+prisma/*.db
+prisma/*.db-wal
+prisma/*.db-shm
+prisma/*.db-journal
+.env
+.env*.local
+npm-debug.log*

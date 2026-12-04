@@ -1,42 +1,19 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { Package, Users, LogOut } from 'lucide-react';
+import { Package, Users, LogOut, Tv } from 'lucide-react';
 import Link from 'next/link';
-import { UserSession } from '@/types';
 import ThemeToggle from '@/components/ThemeToggle';
+import ProfileModal from '@/components/ProfileModal';
+import { AuthProvider, useAuth } from '@/components/AuthContext';
+import { ToastProvider } from '@/components/ToastProvider';
 
-export default function DashboardLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+function DashboardShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [user, setUser] = useState<UserSession | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    fetch('/api/auth/me')
-      .then((res) => {
-        if (!res.ok) throw new Error('Não autenticado');
-        return res.json();
-      })
-      .then((data) => {
-        if (!data.user) {
-          router.push('/login');
-        } else {
-          setUser(data.user);
-        }
-      })
-      .catch(() => {
-        router.push('/login');
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  }, [router]);
+  const { user, loading } = useAuth();
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
 
   const handleLogout = async () => {
     await fetch('/api/auth/logout', { method: 'POST' });
@@ -49,7 +26,9 @@ export default function DashboardLayout({
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <div className="flex flex-col items-center space-y-3">
           <div className="h-9 w-9 border-3 border-[#00a8cc] border-t-transparent rounded-full animate-spin" />
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">Carregando painel...</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+            Carregando painel...
+          </p>
         </div>
       </div>
     );
@@ -126,6 +105,14 @@ export default function DashboardLayout({
                 <span>Pedidos & Esteira</span>
               </Link>
 
+              <Link
+                href="/kiosk"
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold transition-all flex items-center space-x-2 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-slate-800/60"
+              >
+                <Tv className="h-4 w-4 text-purple-600 dark:text-purple-400" />
+                <span>Modo TV</span>
+              </Link>
+
               {(user?.role === 'ADMIN' || user?.permissions.canManageUsers) && (
                 <Link
                   href="/admin/users"
@@ -144,16 +131,19 @@ export default function DashboardLayout({
 
           {/* User Profile, Theme Toggle & Logout */}
           <div className="flex items-center space-x-2.5 sm:space-x-3.5">
-            {/* Theme Toggle Button */}
             <ThemeToggle />
 
-            {/* User Profile */}
-            <div className="flex items-center space-x-2.5">
-              <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#163765] to-[#00a8cc] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+            <button
+              type="button"
+              onClick={() => setIsProfileOpen(true)}
+              title="Meu Perfil & Alterar Senha"
+              className="flex items-center space-x-2.5 p-1 rounded-2xl hover:bg-slate-100 dark:hover:bg-slate-800 transition text-left cursor-pointer group"
+            >
+              <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#163765] to-[#00a8cc] text-white flex items-center justify-center font-bold text-xs shadow-xs group-hover:scale-105 transition-transform">
                 {getInitials(user?.name)}
               </div>
               <div className="text-right hidden sm:block">
-                <div className="text-xs font-bold text-slate-800 dark:text-slate-200 leading-tight">
+                <div className="text-xs font-bold text-slate-800 dark:text-slate-200 leading-tight group-hover:text-[#00a8cc] transition-colors">
                   {user?.name}
                 </div>
                 <div className="flex items-center justify-end space-x-1.5 mt-0.5">
@@ -166,11 +156,12 @@ export default function DashboardLayout({
                   </span>
                 </div>
               </div>
-            </div>
+            </button>
 
             <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 hidden sm:block" />
 
             <button
+              type="button"
               onClick={handleLogout}
               title="Sair do sistema"
               className="p-2 text-slate-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl transition duration-150"
@@ -181,10 +172,23 @@ export default function DashboardLayout({
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6">
-        {children}
-      </main>
+      <main className="flex-1 w-full px-4 sm:px-6 lg:px-8 py-6">{children}</main>
+
+      <ProfileModal
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+        user={user}
+      />
     </div>
+  );
+}
+
+export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <AuthProvider>
+      <ToastProvider>
+        <DashboardShell>{children}</DashboardShell>
+      </ToastProvider>
+    </AuthProvider>
   );
 }

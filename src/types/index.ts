@@ -95,6 +95,10 @@ export interface OrderItem {
   returnDate?: string | null;
   returnResolutionNotes?: string | null;
 
+  deletedAt?: string | null;
+  deletedById?: string | null;
+  deletedByName?: string | null;
+
   history?: OrderHistoryItem[];
   createdAt: string;
   updatedAt: string;

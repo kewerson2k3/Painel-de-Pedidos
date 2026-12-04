@@ -39,18 +39,28 @@ export default function ActionWorkflowModal({
 }: ActionWorkflowModalProps) {
   const [mounted, setMounted] = useState(false);
 
-  // Campos específicos
+  // Embarque
   const [romaneio, setRomaneio] = useState('');
+  const [carrier, setCarrier] = useState('');
+  const [vehiclePlate, setVehiclePlate] = useState('');
+  const [driverName, setDriverName] = useState('');
+  const [embarqueNotes, setEmbarqueNotes] = useState('');
   const [embarqueAttachment, setEmbarqueAttachment] = useState<UploadedFile | null>(null);
+
+  // Separação
   const [weight, setWeight] = useState('');
   const [volume, setVolume] = useState('');
+  const [inspectorName, setInspectorName] = useState('');
   const [separationNotes, setSeparationNotes] = useState('');
+
+  // Faturamento
   const [invoiceNumber, setInvoiceNumber] = useState('');
+  const [invoiceAccessKey, setInvoiceAccessKey] = useState('');
+  const [invoiceNotes, setInvoiceNotes] = useState('');
   const [fiscalNotes, setFiscalNotes] = useState('');
   const [invoiceFiles, setInvoiceFiles] = useState<UploadedFile[]>([]);
   const [boletoFiles, setBoletoFiles] = useState<UploadedFile[]>([]);
 
-  // Estados de controle
   const [uploadingEmbarque, setUploadingEmbarque] = useState(false);
   const [uploadingInvoices, setUploadingInvoices] = useState(false);
   const [uploadingBoletos, setUploadingBoletos] = useState(false);
@@ -65,15 +75,21 @@ export default function ActionWorkflowModal({
     setMounted(true);
   }, []);
 
-  // Preencher valores ao abrir o modal
   useEffect(() => {
     if (order && isOpen) {
       setRomaneio(order.romaneio || '');
+      setCarrier(order.carrier || '');
+      setVehiclePlate(order.vehiclePlate || '');
+      setDriverName(order.driverName || '');
+      setEmbarqueNotes(order.embarqueNotes || '');
       setWeight(order.weight || '');
       setVolume(order.volume || '');
+      setInspectorName(order.inspectorName || '');
       setSeparationNotes(order.separationNotes || '');
       setFiscalNotes(order.fiscalNotes || '');
       setInvoiceNumber(order.invoiceNumber || '');
+      setInvoiceAccessKey(order.invoiceAccessKey || '');
+      setInvoiceNotes(order.invoiceNotes || '');
 
       if (order.embarqueAttachment) {
         setEmbarqueAttachment({
@@ -110,10 +126,9 @@ export default function ActionWorkflowModal({
     }
   }, [order, isOpen, actionType]);
 
-  // Fechar com ESC e travar scroll
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !loading) {
         onClose();
       }
     };
@@ -125,11 +140,10 @@ export default function ActionWorkflowModal({
       window.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = 'unset';
     };
-  }, [isOpen, onClose]);
+  }, [isOpen, loading, onClose]);
 
   if (!isOpen || !order || !actionType || !mounted) return null;
 
-  // Funções de upload
   const handleUploadEmbarque = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -247,24 +261,36 @@ export default function ActionWorkflowModal({
         setError('O número da Nota Fiscal é obrigatório para concluir o faturamento.');
         return;
       }
+      const cleanKey = invoiceAccessKey.replace(/\s+/g, '');
+      if (cleanKey && !/^\d{44}$/.test(cleanKey)) {
+        setError('A Chave de Acesso da NF-e deve conter exatamente 44 dígitos numéricos.');
+        return;
+      }
     }
 
     setLoading(true);
 
     try {
-      const payload: any = {};
+      const payload: Record<string, unknown> = {};
 
       if (actionType === 'EMBARQUE') {
         payload.romaneio = romaneio.trim();
+        payload.carrier = carrier.trim() || null;
+        payload.vehiclePlate = vehiclePlate.trim() || null;
+        payload.driverName = driverName.trim() || null;
+        payload.embarqueNotes = embarqueNotes.trim() || null;
         payload.embarqueAttachment = embarqueAttachment?.url || null;
         payload.embarqueAttachmentName = embarqueAttachment?.name || null;
         payload.separationNotes = separationNotes.trim();
       } else if (actionType === 'AUTORIZAR_FATURAMENTO') {
         payload.weight = weight.trim();
         payload.volume = volume.trim();
+        payload.inspectorName = inspectorName.trim() || null;
         payload.separationNotes = separationNotes.trim();
       } else if (actionType === 'EMITIR_NF') {
         payload.invoiceNumber = invoiceNumber.trim();
+        payload.invoiceAccessKey = invoiceAccessKey.replace(/\s+/g, '') || null;
+        payload.invoiceNotes = invoiceNotes.trim() || null;
         payload.fiscalNotes = fiscalNotes.trim();
         payload.invoiceFiles = invoiceFiles;
         payload.boletoFiles = boletoFiles;
@@ -336,12 +362,11 @@ export default function ActionWorkflowModal({
   const modalContent = (
     <div
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !loading) onClose();
       }}
       className="fixed inset-0 z-[9999] w-screen h-screen bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
     >
       <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200/80 dark:border-slate-800 w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
-        {/* Header */}
         <div className="px-6 py-4 bg-white dark:bg-slate-900 text-slate-900 dark:text-white flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
           <div className="flex items-center space-x-3">
             <div className="h-10 w-10 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-300">
@@ -353,14 +378,15 @@ export default function ActionWorkflowModal({
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            disabled={loading}
             className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Resumo do Pedido com Romaneio abaixo do Pedido quando aplicável */}
         <div className="px-6 py-3 bg-slate-50/80 dark:bg-slate-800/60 border-b border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
           <div className="flex items-start justify-between">
             <div className="space-y-0.5">
@@ -392,7 +418,6 @@ export default function ActionWorkflowModal({
           </div>
         </div>
 
-        {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
           {error && (
             <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-red-700 dark:text-red-400 text-xs rounded-xl flex items-center space-x-2">
@@ -401,7 +426,6 @@ export default function ActionWorkflowModal({
             </div>
           )}
 
-          {/* ======================= ETAPA 1: EMBARQUE ======================= */}
           {actionType === 'EMBARQUE' && (
             <>
               <div>
@@ -418,7 +442,45 @@ export default function ActionWorkflowModal({
                 />
               </div>
 
-              {/* Inserir Anexo (PDF, XLSX, XLS, etc) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Transportadora
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Opcional"
+                    value={carrier}
+                    onChange={(e) => setCarrier(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 transition"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Placa / Modal
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Opcional"
+                    value={vehiclePlate}
+                    onChange={(e) => setVehiclePlate(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 transition"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Motorista
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Opcional"
+                    value={driverName}
+                    onChange={(e) => setDriverName(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 transition"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Anexar Arquivo (PDF, Excel, Planilha, etc.)
@@ -426,7 +488,7 @@ export default function ActionWorkflowModal({
                 <input
                   ref={embarqueInputRef}
                   type="file"
-                  accept=".pdf,.xlsx,.xls,.csv,.docx,.doc,.png,.jpg,.jpeg"
+                  accept=".pdf,.xlsx,.xls,.csv,.docx,.doc,.png,.jpg,.jpeg,.txt"
                   className="hidden"
                   onChange={handleUploadEmbarque}
                 />
@@ -470,23 +532,34 @@ export default function ActionWorkflowModal({
                 )}
               </div>
 
-              {/* Observação de Separação (vem preenchido com a do criador) */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Observações de Embarque
+                </label>
+                <input
+                  type="text"
+                  placeholder="Detalhes da expedição ou coleta (opcional)"
+                  value={embarqueNotes}
+                  onChange={(e) => setEmbarqueNotes(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 transition"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Observação de Separação
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   placeholder="Instruções ou observações específicas para separação no almoxarifado..."
                   value={separationNotes}
                   onChange={(e) => setSeparationNotes(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white dark:focus:bg-slate-800 transition"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white dark:focus:bg-slate-800 transition"
                 />
               </div>
             </>
           )}
 
-          {/* ======================= ETAPA 2: AUTORIZAR FATURAMENTO ======================= */}
           {actionType === 'AUTORIZAR_FATURAMENTO' && (
             <>
               <div className="grid grid-cols-2 gap-3">
@@ -518,7 +591,19 @@ export default function ActionWorkflowModal({
                 </div>
               </div>
 
-              {/* Observação de Separação (vem preenchido com a do criador) */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Conferente / Separador
+                </label>
+                <input
+                  type="text"
+                  placeholder="Nome do conferente (padrão: seu usuário)"
+                  value={inspectorName}
+                  onChange={(e) => setInspectorName(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-600 transition"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Observação de Separação
@@ -534,24 +619,37 @@ export default function ActionWorkflowModal({
             </>
           )}
 
-          {/* ======================= ETAPA 3: EMITIR NF ======================= */}
           {actionType === 'EMITIR_NF' && (
             <>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  Número da Nota Fiscal (NF) <span className="text-red-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ex: 000.124.580"
-                  value={invoiceNumber}
-                  onChange={(e) => setInvoiceNumber(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white dark:focus:bg-slate-800 transition"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Número da Nota Fiscal (NF) <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ex: 000.124.580"
+                    value={invoiceNumber}
+                    onChange={(e) => setInvoiceNumber(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white dark:focus:bg-slate-800 transition"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Chave de Acesso NF-e (44 dígitos)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={54}
+                    placeholder="Opcional (44 dígitos)"
+                    value={invoiceAccessKey}
+                    onChange={(e) => setInvoiceAccessKey(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition"
+                  />
+                </div>
               </div>
 
-              {/* Inserir NF (pode ser mais de 1) */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -612,7 +710,6 @@ export default function ActionWorkflowModal({
                 )}
               </div>
 
-              {/* Inserir Boleto (pode ser mais de 1) */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -673,17 +770,29 @@ export default function ActionWorkflowModal({
                 )}
               </div>
 
-              {/* Observação Fiscal (vem preenchido com a do criador) */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Observação Fiscal
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   placeholder="Instruções tributárias, CFOP, alíquotas ou observações fiscais..."
                   value={fiscalNotes}
                   onChange={(e) => setFiscalNotes(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white dark:focus:bg-slate-800 transition"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white dark:focus:bg-slate-800 transition"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Observações do Faturamento (Entrega / Cobrança)
+                </label>
+                <input
+                  type="text"
+                  placeholder="Nota adicional de faturamento (opcional)"
+                  value={invoiceNotes}
+                  onChange={(e) => setInvoiceNotes(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600 transition"
                 />
               </div>
             </>
